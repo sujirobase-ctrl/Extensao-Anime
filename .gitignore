@@ -28,5 +28,8 @@ dex/
 dist/
 *.i64
 *.idb
+.build-deps/
+.test-build/
+*.dex
 core-out/
 build-support-out/

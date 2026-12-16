@@ -1,13 +1,19 @@
-# Núcleo da extensão
+# Núcleo Java
 
-Esta pasta contém o código Smali editável de todas as 42 classes do núcleo. A implementação foi recuperada do APK de referência usado no desenvolvimento, com as correções já aplicadas. O arquivo binário de referência não é necessário para compilar.
+O pacote `java/eu/kanade/tachiyomi/animeextension/pt/tomatobr` contém a reconstrução em Java do núcleo antes distribuído em 42 arquivos Smali. As classes internas e callbacks agora são expressos no código Java. Não é o código-fonte original recuperado com fidelidade textual, mas uma implementação compilável reconstruída e verificada.
 
-As classes estão no pacote eu.kanade.tachiyomi.animeextension.pt.tomatobr. A estrutura inclui a fonte TomatoBR, transporte HTTP, pesquisa, organização de áudio, cache, login, protocolo de CAPTCHA e estado da sessão, além das classes auxiliares e callbacks.
+- `TomatoBR` implementa a fonte, detalhes, episódios, vídeos e preferências.
+- `TitleMatcher` e `TomatoSearch` tratam correspondência e pesquisa.
+- `TomatoAudio` organiza áudio e edições.
+- `TomatoFeed` e `TomatoCache` tratam catálogo e cache.
+- `TomatoTransport` concentra requisições e respostas JSON.
+- `TomatoLogin`, `TomatoLoginProtocol` e `TomatoSession` tratam formulário, CAPTCHA, protocolo e sessão.
+- `TomatoEpisodeRows` filtra linhas inválidas e repetidas sem perder episódios durante a paginação.
 
-O código adicional Java continua na raiz do repositório. TomatoPlus estende TomatoBR. As classes de títulos, edições, calendário e integração visual também ficam em Java.
+`TomatoPlus`, na raiz, estende `TomatoBR`. As classes adicionais de títulos, edições, calendário e integração visual também permanecem na raiz.
 
-O helper build-support/AssembleCore.java usa o compilador Smali incluído no Apktool 3.0.3 para montar estes arquivos em core-out/classes.dex. Em seguida, o build compila o Java e usa D8 para combinar o núcleo com as classes adicionais. Os stubs da API são usados somente na compilação e não são empacotados no APK.
+O build compila todos esses arquivos com javac e converte as classes para DEX com D8. Os stubs da API e as dependências Maven são usados somente na compilação. Não há núcleo binário de entrada nem montagem de Smali.
 
-É possível modificar diretamente os arquivos Smali e recompilar. A publicação não apresenta essas classes como uma recuperação completa do Java original. O formato do núcleo é Smali, que preserva a lógica do bytecode. Esse caminho foi escolhido para conservar o comportamento de login, CAPTCHA, reprodução e sessão já validado.
+Ao editar a paginação, preserve o avanço de uma linha por episódio, a deduplicação por ID e a ordem final. `python test.py` inclui verificações para páginas completas de 25 entradas e duplicatas entre páginas.
 
-A procedência e os componentes de terceiros são descritos em THIRD_PARTY_NOTICES.md na raiz.
+Consulte os avisos de terceiros e o relatório de validação na raiz e em `build-support`.

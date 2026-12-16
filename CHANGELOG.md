@@ -1,11 +1,13 @@
 # V1
 
-Primeira publicação do projeto no GitHub.
+Atualização do núcleo para Java, mantendo o nome público V1 e a assinatura anterior, com versionCode 2021.
 
-Base funcional Tomato BR Plus 14.2020. Inclui reconhecimento de nomes e edições, separação de áudio, correção de estado da sessão e atualização visual do seletor no Dantotsu.
+- Núcleo recuperado convertido de 42 arquivos Smali para 11 fontes Java, incluindo um helper de paginação.
+- Compilação integral com javac e D8, sem APK original, Smali ou Apktool.
+- Dependências de compilação e testes fixadas por SHA-256.
+- 127 verificações JVM aprovadas, 67 comparações com o núcleo anterior e seis comparações de catálogos reais sem diferenças nos casos testados.
+- Reprodução conferida no Dantotsu em episódios e filme, nos grupos dublado e legendado. Sessão anterior preservada.
 
-O APK apresenta versão V1, mantém o código interno de atualização anterior e declara a API da extensão no manifesto. O código e os dados de execução são idênticos aos da base funcional testada. O carregamento da versão V1 foi conferido no Dantotsu 3.2.2.
+Mantém reconhecimento de nomes e edições, separação de áudio, correção de estado da sessão e atualização visual do seletor. Novo login completo com CAPTCHA não foi repetido nesta validação.
 
-A publicação exclui credenciais, sessões, chaves privadas, capturas e registros privados. Os scripts de build passaram a receber caminhos por argumentos e a senha de assinatura pelo ambiente.
-
-Código completo de compilação incluído em Java e Smali. O núcleo de 42 classes é montado diretamente, sem APK original. Build verificado em uma pasta limpa. O código DEX resultante é idêntico ao da V1 anterior.
+Credenciais, sessões, chaves privadas, capturas e registros privados não são publicados. Consulte o relatório de validação para os casos e limites.
