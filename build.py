@@ -8,8 +8,7 @@ parser.add_argument('--build-tools',type=P,required=True,help='Android build-too
 parser.add_argument('--android-jar',type=P,required=True,help='Android platform android.jar')
 parser.add_argument('--keystore',type=P,help='Optional signing keystore, never tracked in Git')
 parser.add_argument('--key-alias',default='release',help='Alias inside the optional keystore')
-parser.add_argument('--base-apk',type=P,required=True,help='Original reference APK, SHA-256 is checked')
-parser.add_argument('--apktool',type=P,required=True,help='Apktool 3.0.3 JAR, SHA-256 is checked')
+parser.add_argument('--apktool',type=P,required=True,help='Apktool 3.0.3 JAR providing the Smali compiler, SHA-256 is checked')
 args=parser.parse_args()
 sdk=args.build_tools.resolve()
 android=args.android_jar.resolve()
@@ -21,41 +20,17 @@ def stub(package,name,body):
  p=P('stubs',package.replace('.','/'),name+'.java')
  p.parent.mkdir(parents=True,exist_ok=True)
  p.write_text('package '+package+'; public '+body)
-import hashlib,zlib,struct
-apk=args.base_apk.resolve()
-assert hashlib.sha256(apk.read_bytes()).hexdigest()=='01e79f1b4b097787f67a6b34b56fde229d3560b05337d33a939bbc58cf51b5b1'
+import hashlib
 tool=args.apktool.resolve()
-assert hashlib.sha256(tool.read_bytes()).hexdigest()=='dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423'
-run('java','-jar',tool,'d','-f','-r','-o','decoded',apk)
-smali=next(P('decoded/smali').rglob('TomatoBR.smali'))
-s=smali.read_text(encoding='utf8').replace('.class public final ','.class public ',1)
-anchor='    const-string v3, "anime_seasons"'
-index=s.index(anchor,s.index('.method protected episodeListParse'))
-s=s[:index]+'    invoke-static {v2}, Leu/kanade/tachiyomi/animeextension/pt/tomatobr/EpisodeData;->setSeries(Lorg/json/JSONObject;)V\n\n'+s[index:]
-toast=smali.with_name('TomatoSession.smali')
-text=toast.read_text(encoding='utf8')
-text=text.replace('    .line 24\n    const/4 v0, 0x1','    if-nez p0, :can_show\n    return-void\n    :can_show\n    const/4 v0, 0x1',1)
-# Access denied on an individual resource must not invalidate the saved session.
-transport=smali.with_name('TomatoTransport.smali')
-t=transport.read_text(encoding='utf8')
-assert t.count('0x193')==1 and s.count('0x193')==2
-t=t.replace('    const/16 p1, 0x193\n\n    if-ne v1, p1, :cond_13','    goto :cond_13')
-transport.write_text(t,encoding='utf8')
-s=s.replace('    const/16 v1, 0x193\n\n    if-ne v0, v1, :cond_1','    goto :cond_1')
-s=s.replace('    const/16 v2, 0x193\n\n    if-eq v1, v2, :cond_4','')
-assert '0x193' not in s+t and '0x191' in s and '0x191' in t
-pkgpath='Leu/kanade/tachiyomi/animeextension/pt/tomatobr/'
-i=s.index('    return-object p1',s.index('.method private sortedVideos'))
-s=s[:i]+f'''    invoke-static {{p0, p1}}, {pkgpath}TomatoPlus;->accepted({pkgpath}TomatoBR;Ljava/util/List;)V
-
-'''+s[i:]
-text=text.replace('    .line 15\n    const-string p1, "notification"', '    if-eqz p0, :cond_0\n    const-string p1, "notification"')
-assert 'if-eqz p0, :cond_0' in text.split('.method public static renewed')[1].split('const-string p1, "notification"')[0]
-toast.write_text(text,encoding='utf8')
-smali.write_text(s,encoding='utf8')
-run('java','-jar',tool,'b','decoded','-o','patched.apk')
-P('original').mkdir(exist_ok=True)
-P('original/classes.dex').write_bytes(zipfile.ZipFile('patched.apk').read('classes.dex'))
+if hashlib.sha256(tool.read_bytes()).hexdigest()!='dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423':
+ parser.error('Expected the pinned Apktool 3.0.3 JAR')
+for folder in ['core-out','build-support-out']:
+ target=P(folder).resolve()
+ assert target.parent==P.cwd().resolve()
+ if target.exists():shutil.rmtree(target)
+ target.mkdir()
+run('javac','-encoding','UTF-8','--release',8,'-cp',tool,'-d','build-support-out','build-support/AssembleCore.java')
+run('java','-cp','build-support-out'+os.pathsep+str(tool),'AssembleCore','core/smali','core-out/classes.dex')
 pkg='eu.kanade.tachiyomi.animeextension.pt.tomatobr'
 prefs='androidx.preference'
 stub(prefs,'Preference','class Preference {public void setKey(String s){} public void setTitle(CharSequence s){} public void setSummary(CharSequence s){} public void setDefaultValue(Object v){} public interface OnPreferenceChangeListener{boolean onPreferenceChange(Preference p,Object v);} public void setOnPreferenceChangeListener(OnPreferenceChangeListener l){} }')
@@ -83,8 +58,8 @@ for p in ['out'  ,'dex','api']:
  if target.exists():shutil.rmtree(target)
  P(p).mkdir()
 run('javac','--release',8,'-cp',android,'-d','api',*P('stubs').rglob('*.java'))
-run('javac','-encoding','UTF-8','--release',8,'-cp',str(android)+';api','-d','out',*P('.').glob('*.java'))
-run('java','-cp',sdk/'lib/d8.jar','com.android.tools.r8.D8','--min-api','24','--lib',android,'--classpath','api','--output','dex','original/classes.dex',*P('out').rglob('*.class'))
+run('javac','-encoding','UTF-8','--release',8,'-cp',str(android)+os.pathsep+'api','-d','out',*P('.').glob('*.java'))
+run('java','-cp',sdk/'lib/d8.jar','com.android.tools.r8.D8','--min-api','24','--lib',android,'--classpath','api','--output','dex','core-out/classes.dex',*P('out').rglob('*.class'))
 run(sdk/'aapt.exe','package','-f','-M','AndroidManifest.xml','-S','res','-I',android,'-F','base.apk')
 with zipfile.ZipFile('base.apk','a') as z:
  z.write('dex/classes.dex','classes.dex')

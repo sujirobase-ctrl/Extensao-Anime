@@ -10,23 +10,21 @@ A versão 14.2020 sincroniza o texto do seletor de temporada ao trocar Dublado e
 
 A consulta ao AniList envia o título pesquisado ou ID público da obra e guarda metadados no dispositivo. As credenciais do Tomato não são usadas nessa consulta. A disponibilidade de títulos, áudios e vídeos depende da fonte.
 
-Este repositório contém as alterações Java desenvolvidas, índices, testes e script de modificação e compilação. A implementação original de referência não foi criada neste repositório. Para recompilar, é necessário fornecer o APK original Aniyomi Tomato BR 14.2014. Esse arquivo não está incluído no código nem nas releases. O script verifica seu SHA-256 e o do Apktool antes de aplicar as modificações.
+Este repositório contém o código necessário para compilar a extensão sem o APK original. As funcionalidades adicionais estão em Java na raiz. O núcleo recuperado está em 42 arquivos Smali editáveis na pasta core/smali. Smali é a representação textual do bytecode Android. O build monta esse código diretamente e o combina com as classes Java, sem decodificar ou extrair classes de um APK. Consulte core/README.md para a organização do núcleo.
 
 **Compilação no Windows**
 
-Requer Python 3, JDK 21, Android platform 35, Android build-tools e Apktool 3.0.3. Os arquivos de entrada podem ficar nas pastas locais inputs e tools, ignoradas pelo Git.
+Requer Python 3, JDK 21, Android platform 35, Android build-tools e o JAR oficial do Apktool 3.0.3. O JAR é utilizado como biblioteca do compilador Smali e pode ser obtido na [release oficial do Apktool 3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3). Não é necessário um APK pré-compilado, um DEX de entrada nem o aplicativo Tomato original. A pasta local tools é ignorada pelo Git.
 
-    python build.py --build-tools "$env:ANDROID_SDK_ROOT\build-tools\35.0.0" --android-jar "$env:ANDROID_SDK_ROOT\platforms\android-35\android.jar" --base-apk .\inputs\tomato-reference.apk --apktool .\tools\apktool.jar
+    python build.py --build-tools "$env:ANDROID_SDK_ROOT\build-tools\35.0.0" --android-jar "$env:ANDROID_SDK_ROOT\platforms\android-35\android.jar" --apktool .\tools\apktool.jar
 
 Sem keystore, o comando gera um APK sem assinatura. Para assinar, acrescente --keystore e --key-alias e defina APK_STORE_PASSWORD no ambiente. A senha é lida pelo mecanismo de ambiente do apksigner. A chave das releases não é distribuída. Outra assinatura não atualiza diretamente a instalação da release.
-
-SHA-256 exigido para o APK de referência
-
-    01e79f1b4b097787f67a6b34b56fde229d3560b05337d33a939bbc58cf51b5b1
 
 SHA-256 exigido para Apktool 3.0.3
 
     dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423
+
+O projeto também foi compilado em uma pasta limpa contendo somente os arquivos do Git, sem APK nem DEX de entrada. O DEX produzido a partir do código completo foi comparado com o da V1 anterior e permaneceu byte a byte idêntico.
 
 **Testes e limites**
 

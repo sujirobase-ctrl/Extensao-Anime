@@ -1,6 +1,6 @@
 # Componentes e dados de terceiros
 
-O projeto usa como entrada o APK Aniyomi Tomato BR 14.2014, não distribuído aqui. As alterações e o script estão neste repositório. A licença e a autoria da implementação de referência não são substituídas por esta publicação.
+O núcleo foi recuperado do APK de referência Aniyomi Tomato BR 14.2014, usado no desenvolvimento. Seu código textual, já com as correções, está incluído em core/smali. O build não usa o APK. A autoria da implementação de referência e os direitos de terceiros não são substituídos por esta publicação. Não foi atribuída uma licença nova ao núcleo recuperado.
 
 Os índices derivam de Anime Offline Database, do manami-project, versão 2026-27, sob ODbL 1.0. A licença está em LICENSE-data.txt.
 

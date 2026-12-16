@@ -28,3 +28,5 @@ dex/
 dist/
 *.i64
 *.idb
+core-out/
+build-support-out/
