@@ -35,7 +35,7 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
 public final class TomatoLogin {
-    private static final String LOGIN_URL = "https://prod-api.tomatoanimes.com/login/";
+    private static final String LOGIN_URL = "https://prod-api.tomatoanimes.com/v3/auth/login";
     private static final String SITE_KEY = "d0706611-1d89-4b8c-af79-3caf0f14feba";
 
     private TomatoLogin() {
@@ -312,7 +312,9 @@ public final class TomatoLogin {
                 }
                 String fingerprint = TomatoLoginProtocol.deviceFingerprint(
                         Build.VERSION.RELEASE, Build.MANUFACTURER, Build.MODEL);
-                payload = TomatoLoginProtocol.body(accountEmail, accountPassword, verification, fingerprint)
+                String refreshToken = TomatoLoginProtocol.newRefreshToken();
+                payload = TomatoLoginProtocol.loginBody(accountEmail, accountPassword, verification,
+                        fingerprint, refreshToken, TomatoAuthStore.deviceModel())
                         .toString().getBytes(StandardCharsets.UTF_8);
                 active = (HttpsURLConnection) new URL(LOGIN_URL).openConnection();
                 connection = active;
@@ -336,7 +338,25 @@ public final class TomatoLogin {
                     throw new IllegalStateException("Muitas tentativas. Aguarde antes de tentar novamente.");
                 }
                 if (statusCode < 200 || statusCode >= 300) {
-                    throw new IllegalStateException("O login Tomato respondeu HTTP " + statusCode + ". Tente novamente mais tarde.");
+                    ByteArrayOutputStream errorBody = new ByteArrayOutputStream();
+                    InputStream errorStream = active.getErrorStream();
+                    if (errorStream != null) {
+                        try (InputStream in = errorStream) {
+                            byte[] buffer = new byte[4096];
+                            int size;
+                            while ((size = in.read(buffer)) != -1) {
+                                if (errorBody.size() + size > 262144) break;
+                                errorBody.write(buffer, 0, size);
+                            }
+                        }
+                    }
+                    JSONObject errorJson;
+                    try {
+                        errorJson = new JSONObject(new String(errorBody.toByteArray(), StandardCharsets.UTF_8));
+                    } catch (Exception parse) {
+                        errorJson = new JSONObject();
+                    }
+                    throw new IllegalStateException(TomatoLoginProtocol.errorMessage(errorJson, statusCode));
                 }
                 ByteArrayOutputStream response = new ByteArrayOutputStream();
                 try (InputStream in = active.getInputStream()) {
@@ -349,8 +369,8 @@ public final class TomatoLogin {
                         response.write(buffer, 0, size);
                     }
                 }
-                String session = TomatoLoginProtocol.session(
-                        new JSONObject(new String(response.toByteArray(), StandardCharsets.UTF_8)));
+                JSONObject responseJson = new JSONObject(new String(response.toByteArray(), StandardCharsets.UTF_8));
+                String session = TomatoLoginProtocol.loginSession(responseJson, refreshToken, System.currentTimeMillis()).toString();
                 synchronized (lock) {
                     if (closed || !TomatoLogin.alive(context)) return;
                     if (!prefs.edit().putString(tokenKey, session).commit()) {

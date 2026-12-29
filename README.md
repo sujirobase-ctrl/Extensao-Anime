@@ -1,33 +1,54 @@
 # Tomato BR Plus
 
-Extensão de anime para Aniyomi e aplicativos compatíveis, validada no Dantotsu 3.2.2 em Android 15. O APK está na [release V1](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/V1). Mantém a assinatura das versões locais anteriores. O aplicativo pode solicitar confiança na extensão.
+Extensão de anime para Aniyomi e aplicativos compatíveis, com suporte à API v3 do Tomato.
 
-A fonte organiza áudio dublado e legendado, temporadas, partes, arcos, OVAs e filmes. A identificação combina índices locais com consultas públicas ao AniList para títulos desconhecidos. O seletor de temporada acompanha a troca de áudio no Dantotsu 3.2.2. Essa integração depende de componentes internos do cliente e de Android 10 ou superior, com comportamento padrão como alternativa.
+## Downloads
 
-Todo o código executável da extensão está em Java. O núcleo recuperado está em `core/java` e as funcionalidades adicionais estão nos arquivos Java da raiz. O build compila ambos com javac e D8. Não exige APK original, arquivos Smali, DEX de entrada ou Apktool. Consulte [a organização do núcleo](core/README.md).
+- **[V2 (14.2022)](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/V2)** — versão atual. `versionName=14.2022`, `versionCode=2022`.
+- **[V1 (Outdated)](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/V1)** — publicação anterior (`V1` / 2021). Não carrega em Anikku, Animiru e Dartotsu por causa do nome de versão e usa a API antiga do Tomato.
 
-**Compilação no Windows**
+A V2 usa uma chave de assinatura nova (`CN=Extension Compatibility Lab`), diferente da V1 (`CN=Tomato local debug`). Se você tem a V1 instalada, desinstale-a antes de instalar a V2. O pacote e o ID da fonte não mudam.
 
-Requer Python 3, JDK 21, Android platform 35 e Android build-tools. O build baixa dependências de compilação do Maven Central, verificando os SHA-256 fixados em `build-support/dependencies.json`. Elas são fornecidas pelo aplicativo hospedeiro em execução e não são empacotadas na extensão.
+## O que a V2 adapta
+
+- Login e renovação v3 (`POST /v3/auth/login`, `POST /v3/auth/refresh`) com `refresh_token`, `device_model` e access token JWT. A renovação não exige o `proof` nativo. A sessão fica em JSON nas preferências locais do aplicativo e é renovada automaticamente perto de expirar ou após 401/403.
+- Temporadas em `/v3/seasons/{id}/episodes` (paginação por `offset`/`limit`) e streams em `/v3/episodes/{id}/stream`.
+- Compatibilidade com a API nova de fontes Aniyomi usada por Anikku, Animiru e Dartotsu: `seasonListRequest`/`seasonListParse`, `episodeVideoParse` e `videoUrlParse`, além dos métodos antigos. No Dartotsu, o login fica em **Entrar no Tomato → Abrir login**.
+- Quando o Tomato responde 5xx em catálogo, busca, ficha ou episódios, a extensão tenta novamente com espera limitada e pode reutilizar por 15 minutos a última resposta pública em memória.
+- Recursos anteriores preservados: separação de áudio dublado/legendado, temporadas, arcos, partes, OVAs e filmes, identificação de títulos/edições, consulta ao AniList e ajuste visual de temporadas específico do Dantotsu.
+
+## Compatibilidade validada (emulador Android 12, API 32)
+
+- **Anikku 0.2.1:** feed, busca, ficha, episódios e player; renovação automática da sessão.
+- **Animiru 0.20.1.2:** feed, busca, ficha, episódios e player; a fonte aparece depois de habilitar Português (Brasil) no filtro de fontes do aplicativo.
+- **Dartotsu 1.2.2 (serviço Extensions):** busca, ficha, episódios por áudio, seleção de servidor e player; diálogo de login aberto a partir das configurações da extensão.
+- **Dantotsu 3.2.2:** ficha, episódios, servidores 1080p/720p e player; renovação automática da sessão.
+- **Testes JVM (`python test.py`):** 34 verificações de títulos, 46 de edições, 18 sem índices locais e 92 do núcleo.
+
+O Tomato pode devolver HTTP 500 de forma intermitente. Quando a instabilidade dura mais que as tentativas automáticas, a fonte mostra `Tomato temporariamente indisponível...` e basta tocar em **Retry**; respostas de catálogo já carregadas podem ser reutilizadas por alguns minutos.
+
+O login e o hCaptcha são feitos pelo usuário no próprio aparelho. Credenciais, sessões, keystores e chaves privadas não são publicados.
+
+## Compilação no Windows
+
+Requer Python 3, JDK 21, Android platform 36 e Android build-tools 36 (testado com `36.0.0` e `android-36`). O build baixa dependências de compilação do Maven Central, verificando os SHA-256 fixados em `build-support/dependencies.json`. Elas são fornecidas pelo aplicativo hospedeiro em execução e não são empacotadas na extensão.
 
 ```powershell
-python build.py --build-tools "$env:ANDROID_SDK_ROOT\build-tools\35.0.0" --android-jar "$env:ANDROID_SDK_ROOT\platforms\android-35\android.jar"
+python build.py --build-tools "$env:ANDROID_SDK_ROOT\build-tools\36.0.0" --android-jar "$env:ANDROID_SDK_ROOT\platforms\android-36\android.jar"
 ```
 
-Sem keystore, o resultado é `Tomato-BR-Plus-V1-unsigned.apk`. Para assinar, acrescente `--keystore` e `--key-alias` e defina `APK_STORE_PASSWORD` no ambiente. A chave privada da release não é distribuída. Outra assinatura não atualiza diretamente uma instalação assinada com a chave da release.
+Sem keystore, o resultado é `Tomato-BR-Plus-14.2022-unsigned.apk`. Para assinar, acrescente `--keystore` e `--key-alias` e defina `APK_STORE_PASSWORD` no ambiente; o resultado é `Tomato-BR-Plus-14.2022.apk`. A chave privada da release não é distribuída. Outra assinatura não atualiza diretamente uma instalação assinada com a chave anterior.
 
 ```powershell
 python test.py
 ```
 
-Os 127 testes JVM cobrem títulos, edições, metadados e componentes do núcleo. O comando baixa a dependência de testes org.json com checksum fixado. A [validação da migração](build-support/VALIDATION.md) registra também comparações com o núcleo anterior e testes no Dantotsu.
+O comando baixa a dependência de testes org.json com checksum fixado. A [validação da migração](build-support/VALIDATION.md) registra as comparações históricas com o núcleo anterior.
 
-**Versão e limites**
+## Versão e limites
 
-Esta atualização mantém o nome V1 e usa versionCode 2021, com API de extensão 14 declarada no manifesto. O código compilado mudou com a migração para Java. Os casos comparados mantiveram os resultados da versão anterior, sem afirmar equivalência para todas as entradas possíveis.
+Esta é a versão `14.2022` (`versionCode` 2022) com API de extensão 14 declarada no manifesto. Todo o código executável está em Java: o núcleo recuperado está em `core/java` e as funcionalidades adicionais nos arquivos Java da raiz. Consulte [a organização do núcleo](core/README.md).
 
-O login e o desafio CAPTCHA são realizados pelo usuário no fluxo da fonte. A sessão existente foi preservada nos testes desta atualização. Um novo login completo com resolução de CAPTCHA não foi repetido nesta validação.
-
-A consulta ao AniList envia o título pesquisado ou ID público da obra e guarda metadados no dispositivo. Credenciais Tomato não são usadas nessa consulta. Metadados ambíguos, alterações na API e indisponibilidade da fonte podem exigir seleção manual. Não é garantida correspondência para todos os títulos.
+A consulta ao AniList envia o título pesquisado ou ID público da obra e guarda metadados no dispositivo. Credenciais Tomato não são usadas nessa consulta. Metadados ambíguos, alterações na API e indisponibilidade da fonte podem exigir seleção manual; não há garantia de correspondência para todos os títulos.
 
 Os índices derivados de Anime Offline Database estão sob ODbL 1.0. Consulte `LICENSE-data.txt` e [os avisos de terceiros](THIRD_PARTY_NOTICES.md). Esta publicação não atribui uma nova licença à implementação de referência ou a componentes de terceiros.

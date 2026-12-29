@@ -19,6 +19,47 @@ public final class CoreTest {
         throw new AssertionError(label);
     }
     public static void main(String[] args) throws Exception {
+        check(TomatoFeed.catalogRead("GET","/v2/anime/24"), "retry details");
+        check(TomatoFeed.catalogRead("GET","/v3/seasons/12/episodes"), "retry episode list");
+        check(TomatoFeed.catalogRead("POST","/v2/content/search"), "retry catalog query");
+        check(!TomatoFeed.catalogRead("POST","/v3/auth/refresh"), "no session replay");
+        check(!TomatoFeed.catalogRead("GET","/v3/episodes/42/stream"), "no stream replay");
+        class Probe implements TomatoFeed.CatalogAttempt<Integer> {
+            int calls, waited;
+            boolean defer, cancel;
+            int[] codes;
+            Probe(int... codes) { this.codes = codes; }
+            public Integer send() { return codes[calls++]; }
+            public int status(Integer response) { return response; }
+            public boolean retryAfter(Integer response) { return defer; }
+            public void pause(int ms) throws java.io.IOException {
+                if (cancel) throw new java.io.InterruptedIOException();
+                waited += ms;
+            }
+        }
+        Probe recovered = new Probe(500, 200);
+        check(TomatoFeed.readCatalog(recovered) == 200 && recovered.waited == 500, "search recovers after 500");
+        Probe twice = new Probe(500, 503, 200);
+        check(TomatoFeed.readCatalog(twice) == 200 && twice.waited == 1500, "bounded backoff");
+        Probe failed = new Probe(500, 500, 502);
+        check(TomatoFeed.readCatalog(failed) == 502 && failed.calls == 3, "preserve final failure");
+        for (int status : new int[]{200, 401, 403, 404, 429}) {
+            Probe once = new Probe(status);
+            check(TomatoFeed.readCatalog(once) == status && once.calls == 1, "single request " + status);
+        }
+        Probe deferred = new Probe(503);
+        deferred.defer = true;
+        check(TomatoFeed.readCatalog(deferred) == 503 && deferred.calls == 1, "respect retry-after");
+        Probe cancelled = new Probe(500);
+        cancelled.cancel = true;
+        try { TomatoFeed.readCatalog(cancelled); throw new AssertionError("missing cancel"); }
+        catch (java.io.InterruptedIOException expected) { check(cancelled.calls == 1, "cancel while waiting"); }
+        String search = new JSONObject().put("token", "old").put("search", "fixture").put("page", 2).toString();
+        JSONObject renewed = new JSONObject(TomatoLoginProtocol.requestBody(search, "new"));
+        check("new".equals(renewed.getString("token")), "retry uses renewed session");
+        check("fixture".equals(renewed.getString("search")) && renewed.getInt("page") == 2, "retry preserves query");
+        check(TomatoLoginProtocol.requestBody("{}", "new").equals("{}"), "no session field added");
+        check(TomatoLoginProtocol.requestBody(search, "old").equals(search), "unchanged session preserves bytes");
         check(TitleMatcher.matches("JUJUTSU—KAISEN", "Jujutsu Kaisen"), "punctuation");
         check(TitleMatcher.sameSeries("Fixture Season 2", "Fixture"), "series and season");
         check(!TitleMatcher.sameSeries("Fixture Season 2", "Other Fixture"), "different series");
@@ -36,6 +77,14 @@ public final class CoreTest {
         check(TomatoLoginProtocol.session(new JSONObject()
                 .put("status_code", 4).put("status", true).put("token", " fixture-session "))
                 .equals("fixture-session"), "approved session");
+        try {
+            TomatoLoginProtocol.session(new JSONObject().put("status_code", 99)
+                    .put("status", "fixture-private-response"));
+            throw new AssertionError("unknown login status accepted");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("status_code=99"), "login diagnostic code");
+            check(!expected.getMessage().contains("fixture-private-response"), "login diagnostic excludes response text");
+        }
         for (JSONObject response : Arrays.asList(
                 new JSONObject().put("status_code", 1),
                 new JSONObject().put("status_code", 30),
@@ -66,6 +115,30 @@ public final class CoreTest {
                 new JSONObject().put("search", "Fixture").put("page", 1)
                         .put("token", "fixture-private"));
         check(!cacheKey.contains("fixture-private"), "cache key excludes credentials");
+        TomatoCache.RecentCatalog recent = new TomatoCache.RecentCatalog();
+        JSONObject stub = new JSONObject().put("result", new JSONArray().put(new JSONObject()
+                .put("name","Fixture").put("id",7).put("token","private"))).put("token","private");
+        recent.remember(cacheKey, stub, 1000);
+        String copy = recent.fallback(cacheKey,500,2000);
+        check(copy.contains("Fixture") && !copy.contains("private"), "public search snapshot");
+        check(recent.fallback(cacheKey,403,2000)==null, "no fallback on denial");
+        check(recent.fallback(cacheKey+"other",500,2000)==null, "isolate queries");
+        check(recent.fallback(cacheKey,500,901000)==null, "expire snapshot");
+        for(int i=0;i<17;i++) recent.remember("/v2/content/search|page"+i,stub,1);
+        check(recent.fallback("/v2/content/search|page0",500,2)==null, "bounded snapshots");
+        recent.remember("/v2/content/search|page16",new JSONObject().put("result",new JSONArray()),3);
+        check(recent.fallback("/v2/content/search|page16",500,4)==null, "clear on empty result");
+        String feedKey = TomatoCache.key("/v2/animes/feed",null);
+        recent.remember(feedKey,new JSONObject().put("data",new JSONArray().put(new JSONObject()
+            .put("type",3).put("data",new JSONArray().put(new JSONObject().put("anime_id",7).put("token","private"))))),1);
+        String feedCopy = recent.fallback(feedKey,502,2);
+        check(feedCopy.contains("anime_id") && !feedCopy.contains("private"),"filtered feed cache");
+        String detailKey = TomatoCache.key("/v2/anime/7",null);
+        recent.remember(detailKey,new JSONObject().put("anime_details",new JSONObject()
+            .put("anime_id",7).put("token","private")).put("anime_seasons",new JSONArray()),1);
+        String detailCopy = recent.fallback(detailKey,503,2);
+        check(detailCopy.contains("anime_id") && !detailCopy.contains("private"),"filtered detail cache");
+        check(recent.fallback(TomatoCache.key("/v2/anime/8",null),500,2)==null,"isolate titles");
         Path cacheDir = Files.createTempDirectory("tomato-core-test-");
         try {
             TomatoCache cache = new TomatoCache(cacheDir.toFile());
@@ -84,6 +157,27 @@ public final class CoreTest {
         }
         check(TomatoFeed.temporaryFailure(503) && !TomatoFeed.temporaryFailure(401),
                 "temporary server error versus rejected session");
+        JSONObject seasonDetails = new JSONObject()
+                .put("anime_details", new JSONObject().put("anime_id", 77).put("anime_name", "Fixture"))
+                .put("anime_seasons", new JSONArray()
+                        .put(new JSONObject().put("season_id", 1).put("season_name", "(Legendado) Season 1").put("season_number", 1))
+                        .put(new JSONObject().put("season_id", 2).put("season_name", "(Dublado) Season 1").put("season_number", 1))
+                        .put(new JSONObject().put("season_id", 3).put("season_name", "(Legendado) Season II").put("season_number", 2))
+                        .put(new JSONObject().put("season_id", 4).put("season_name", "OVA").put("season_number", 3)));
+        List<String[]> seasonRows = TomatoFeed.seasons(seasonDetails);
+        check(seasonRows.size() == 3, "season fallback deduplicates audio variants");
+        check("/v2/anime/77?season=1".equals(seasonRows.get(0)[0]) && "Season 1".equals(seasonRows.get(0)[1]),
+                "first season URL and label");
+        check("/v2/anime/77?season=2".equals(seasonRows.get(1)[0]) && "Season II".equals(seasonRows.get(1)[1]),
+                "roman season URL and label");
+        check("/v2/anime/77".equals(seasonRows.get(2)[0]) && "OVA".equals(seasonRows.get(2)[1]),
+                "unnumbered season keeps base URL");
+        JSONObject plainDetails = new JSONObject().put("anime_details",
+                new JSONObject().put("anime_id", 78).put("anime_name", "Plain Fixture"));
+        List<String[]> plainRows = TomatoFeed.seasons(plainDetails);
+        check(plainRows.size() == 1 && "/v2/anime/78".equals(plainRows.get(0)[0])
+                && "Plain Fixture".equals(plainRows.get(0)[1]), "details without seasons keep one entry");
+        check(TomatoFeed.seasons(new JSONObject()).isEmpty(), "missing details produce no seasons");
         List<TomatoAudio.Entry> entries = Arrays.asList(
                 new TomatoAudio.Entry(1, 9, 1, "Season I", "Dublado"),
                 new TomatoAudio.Entry(2, 9, 1, "Season I", "Legendado"),
@@ -107,6 +201,92 @@ public final class CoreTest {
                 && firstRows.get(24).getInt("ep_id") == 25
                 && nextRows.get(0).getInt("ep_id") == 26,
                 "page order is preserved");
+
+        String refresh = TomatoLoginProtocol.newRefreshToken();
+        check(refresh.matches("[A-Za-z0-9_-]{43}"), "v3 refresh token format");
+        check(!refresh.equals(TomatoLoginProtocol.newRefreshToken()), "v3 refresh token uniqueness");
+        check(TomatoLoginProtocol.base64UrlNoPad("abc".getBytes("UTF-8")).equals("YWJj"),
+                "base64url full block");
+        check(TomatoLoginProtocol.base64UrlNoPad("a".getBytes("UTF-8")).equals("YQ"),
+                "base64url without padding");
+        JSONObject loginBody = TomatoLoginProtocol.loginBody(" fixture@example.invalid ", "fixture",
+                "fixture-captcha", "fixture-device", refresh, "Fixture Model");
+        check(loginBody.getString("email").equals("fixture@example.invalid"), "v3 email trimming");
+        check(loginBody.getString("refresh_token").equals(refresh), "v3 client refresh token in body");
+        check(loginBody.getString("device_model").equals("Fixture Model"), "v3 device model in body");
+        check(loginBody.getString("verification").equals("fixture-captcha"), "v3 captcha in body");
+        rejected(() -> {
+            try { TomatoLoginProtocol.loginBody("fixture@example.invalid", "fixture", "cap", "dev", "", "model"); }
+            catch (JSONException e) { throw new AssertionError(e); }
+        }, "v3 missing refresh token rejected");
+        rejected(() -> {
+            try { TomatoLoginProtocol.loginBody("fixture@example.invalid", "fixture", "cap", "dev", refresh, " "); }
+            catch (JSONException e) { throw new AssertionError(e); }
+        }, "v3 missing device model rejected");
+
+        String accessToken = "fixture-header." + refresh + ".fixture-signature";
+        JSONObject loginResponse = new JSONObject()
+                .put("status", true).put("access_token", accessToken).put("expires_in", 1800)
+                .put("session_id", "11111111-1111-4111-8111-111111111111")
+                .put("account", new JSONObject().put("uuid", "22222222-2222-4222-8222-222222222222"));
+        JSONObject storedSession = TomatoLoginProtocol.loginSession(loginResponse, refresh, 1000L);
+        check(storedSession.getString("access_token").equals(accessToken), "v3 access token stored");
+        check(storedSession.getString("refresh_token").equals(refresh), "v3 refresh token stored");
+        check(storedSession.getString("account_id").equals("22222222-2222-4222-8222-222222222222"),
+                "v3 account uuid stored");
+        check(storedSession.getLong("expires_at") == 1801000L, "v3 expiry computed from expires_in");
+        check(accessToken.equals(TomatoLoginProtocol.sessionAccessToken(storedSession.toString())),
+                "v3 session access token parsed");
+        check(TomatoLoginProtocol.sessionAccessToken(" legacy-fixture-token ") == null,
+                "legacy raw token remains distinct");
+        check(!TomatoLoginProtocol.nearExpiry(storedSession, 1000L)
+                && TomatoLoginProtocol.nearExpiry(storedSession, 1800400L), "v3 expiry window");
+        rejected(() -> {
+            try {
+                TomatoLoginProtocol.loginSession(new JSONObject()
+                        .put("status", true).put("access_token", accessToken).put("expires_in", 1800)
+                        .put("session_id", "not-a-uuid")
+                        .put("account", new JSONObject().put("uuid", "22222222-2222-4222-8222-222222222222")),
+                        refresh, 1000L);
+            } catch (JSONException e) { throw new AssertionError(e); }
+        }, "v3 invalid session uuid rejected");
+        rejected(() -> {
+            try {
+                TomatoLoginProtocol.loginSession(new JSONObject()
+                        .put("status", true).put("access_token", "").put("expires_in", 1800)
+                        .put("session_id", "11111111-1111-4111-8111-111111111111")
+                        .put("account", new JSONObject().put("uuid", "22222222-2222-4222-8222-222222222222")),
+                        refresh, 1000L);
+            } catch (JSONException e) { throw new AssertionError(e); }
+        }, "v3 empty access token rejected");
+
+        JSONObject refreshed = TomatoLoginProtocol.refreshedSession(storedSession,
+                new JSONObject().put("status", true).put("access_token", "fixture-new-access")
+                        .put("expires_in", 1800), 5000L);
+        check(refreshed.getString("access_token").equals("fixture-new-access"), "v3 refresh updates access");
+        check(refreshed.getString("refresh_token").equals(refresh), "v3 refresh keeps refresh token");
+        check(refreshed.getLong("expires_at") == 1805000L, "v3 refresh updates expiry");
+
+        JSONObject error = new JSONObject().put("status", false)
+                .put("error", new JSONObject().put("code", "captcha_failed")
+                        .put("message", "fixture-private-server-text"));
+        check(TomatoLoginProtocol.errorMessage(error, 400).contains("captcha"), "v3 captcha error mapped");
+        check(!TomatoLoginProtocol.errorMessage(error, 400).contains("fixture-private"), "v3 error excludes raw text");
+        check(TomatoLoginProtocol.errorMessage(new JSONObject().put("error",
+                new JSONObject().put("code", "invalid_credentials")), 401).contains("E-mail ou senha"),
+                "v3 invalid credentials mapped");
+        String unknownError = TomatoLoginProtocol.errorMessage(new JSONObject().put("error",
+                new JSONObject().put("code", "fixture_code").put("message", "fixture-private-server-text")), 418);
+        check(unknownError.contains("fixture_code") && unknownError.contains("418")
+                && !unknownError.contains("fixture-private"), "v3 unknown error safe diagnostic");
+
+        JSONArray v3Page = new JSONArray()
+                .put(new JSONObject().put("id", 37112).put("number", 1).put("name", "Fixture"))
+                .put(new JSONObject().put("id", 37112).put("number", 1))
+                .put(new JSONObject().put("id", 0));
+        List<JSONObject> v3Rows = TomatoEpisodeRows.unique(v3Page, new HashSet<>());
+        check(v3Rows.size() == 1 && v3Rows.get(0).getInt("id") == 37112,
+                "v3 episode rows use id and deduplicate");
         System.out.println(checks + " core regression checks passed");
     }
 }

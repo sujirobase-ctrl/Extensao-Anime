@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.pt.tomatobr;
 
+import android.content.SharedPreferences;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -9,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
 import okhttp3.Headers;
@@ -18,8 +20,11 @@ import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.json.JSONObject;
 
 public final class TomatoTransport implements Interceptor {
+    private final TomatoCache.RecentCatalog recent = new TomatoCache.RecentCatalog();
+    private final SharedPreferences prefs;
     private final Runnable rejected;
 
     public static final class JsonBody {
@@ -30,7 +35,26 @@ public final class TomatoTransport implements Interceptor {
         }
     }
 
-    public TomatoTransport(Runnable runnable) {
+    private static final class RawResponse {
+        final int code;
+        final String message;
+        final Headers headers;
+        final byte[] body;
+
+        RawResponse(int code, String message, Headers headers, byte[] body) {
+            this.code = code;
+            this.message = message;
+            this.headers = headers;
+            this.body = body;
+        }
+
+        String bodyText() {
+            return new String(body, StandardCharsets.UTF_8);
+        }
+    }
+
+    public TomatoTransport(SharedPreferences prefs, Runnable runnable) {
+        this.prefs = prefs;
         this.rejected = runnable;
     }
 
@@ -46,104 +70,192 @@ public final class TomatoTransport implements Interceptor {
         if (!"GET".equals(request.method()) && (!"POST".equals(request.method()) || jsonBody == null)) {
             return chain.proceed(request);
         }
-        long jCurrentTimeMillis = System.currentTimeMillis();
-        HttpsURLConnection httpsURLConnection = (HttpsURLConnection) new URL(request.url().toString()).openConnection();
-        try {
-            httpsURLConnection.setInstanceFollowRedirects(false);
-            httpsURLConnection.setConnectTimeout(15000);
-            httpsURLConnection.setReadTimeout(15000);
-            httpsURLConnection.setRequestMethod(request.method());
-            for (String str : request.headers().names()) {
-                if (!str.equalsIgnoreCase("Accept-Encoding") && !str.equalsIgnoreCase("Content-Length") && !str.equalsIgnoreCase("Host") && !str.equalsIgnoreCase("Connection")) {
-                    httpsURLConnection.setRequestProperty(str, request.header(str));
+        long startedAt = System.currentTimeMillis();
+        String token = TomatoAuthStore.accessToken(prefs);
+        if (token.isEmpty()) {
+            String header = request.header("Authorization");
+            if (header != null && header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                token = header.substring(7).trim();
+            }
+        }
+        if (!token.isEmpty() && TomatoAuthStore.hasRefresh(prefs) && TomatoAuthStore.nearExpiry(prefs)) {
+            try {
+                token = TomatoAuthStore.refresh(prefs);
+            } catch (TomatoAuthStore.SessionRejected e) {
+                this.rejected.run();
+            } catch (IOException ignored) {
+                // Keep the current access token; a transient renewal failure must not discard a still-valid request.
+            }
+        }
+        if (chain.call().isCanceled()) {
+            throw new IOException("Consulta cancelada.");
+        }
+        final String initialToken = token;
+        RawResponse raw;
+        if (TomatoFeed.catalogRead(request.method(), request.url().encodedPath())) {
+            raw = TomatoFeed.readCatalog(new TomatoFeed.CatalogAttempt<RawResponse>() {
+                public RawResponse send() throws IOException {
+                    if (chain.call().isCanceled()) throw new IOException("Consulta cancelada.");
+                    return TomatoTransport.this.send(request, jsonBody, initialToken, chain);
                 }
+                public int status(RawResponse response) { return response.code; }
+                public boolean retryAfter(RawResponse response) { return response.headers.get("Retry-After") != null; }
+                public void pause(int millis) throws IOException {
+                    try {
+                        for (int elapsed = 0; elapsed < millis; elapsed += 100) {
+                            if (chain.call().isCanceled()) throw new IOException("Consulta cancelada.");
+                            Thread.sleep(100);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new java.io.InterruptedIOException("Consulta interrompida.");
+                    }
+                }
+            });
+        } else {
+            raw = send(request, jsonBody, token, chain);
+        }
+        if (isAuthFailure(raw) && !token.isEmpty() && TomatoAuthStore.hasRefresh(prefs)) {
+            try {
+                token = TomatoAuthStore.refresh(prefs);
+                if (chain.call().isCanceled()) {
+                    throw new IOException("Consulta cancelada.");
+                }
+                raw = send(request, jsonBody, token, chain);
+            } catch (TomatoAuthStore.SessionRejected e) {
+                this.rejected.run();
+            } catch (IOException ignored) {
+                // Return the original response below so the caller reports the refusal.
+            }
+        }
+        if (isAuthFailure(raw)) {
+            this.rejected.run();
+        }
+        String path = request.url().encodedPath();
+        if ((jsonBody != null && "/v2/content/search".equals(path))
+                || (request.method().equals("GET") && (path.equals("/v2/animes/feed") || path.matches("/v2/anime/[0-9]+")))) {
+            try {
+                String key = TomatoCache.key(path, jsonBody == null ? null : new JSONObject(jsonBody.json));
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (raw.code == 200) {
+                    recent.remember(key, new JSONObject(raw.bodyText()), now);
+                } else {
+                    String copy = recent.fallback(key, raw.code, now);
+                    if (copy != null) {
+                        Headers headers = new Headers.Builder().add("Content-Type", "application/json")
+                                .add("X-Tomato-Local-Cache", "1").add("Cache-Control", "no-store").build();
+                        raw = new RawResponse(200, "Cached catalog", headers, copy.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            } catch (org.json.JSONException ignored) {
+                // Preserve the original response for the normal parser.
+            }
+        }
+        if (TomatoFeed.catalogRead(request.method(), path) && TomatoFeed.temporaryFailure(raw.code)) {
+            throw new IOException("Tomato temporariamente indisponível (HTTP " + raw.code
+                    + "). Não há cópia recente para esta consulta. Tente novamente em instantes.");
+        }
+        return new Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(raw.code)
+                .message(raw.message == null ? "" : raw.message)
+                .headers(raw.headers)
+                .body(ResponseBody.create(raw.body, MediaType.parse(raw.headers.get("Content-Type"))))
+                .sentRequestAtMillis(startedAt)
+                .receivedResponseAtMillis(System.currentTimeMillis())
+                .build();
+    }
+
+    private RawResponse send(Request request, JsonBody jsonBody, String token, Interceptor.Chain chain) throws IOException {
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(request.url().toString()).openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(15000);
+            connection.setRequestMethod(request.method());
+            for (String name : request.headers().names()) {
+                if (!name.equalsIgnoreCase("Accept-Encoding") && !name.equalsIgnoreCase("Content-Length")
+                        && !name.equalsIgnoreCase("Host") && !name.equalsIgnoreCase("Connection")
+                        && !name.equalsIgnoreCase("Authorization")) {
+                    connection.setRequestProperty(name, request.header(name));
+                }
+            }
+            String authorization = token == null ? "" : token.trim();
+            if (authorization.isEmpty()) {
+                String existing = request.header("Authorization");
+                if (existing != null && !existing.isEmpty()) {
+                    connection.setRequestProperty("Authorization", existing);
+                }
+            } else {
+                connection.setRequestProperty("Authorization", "Bearer " + authorization);
             }
             if (jsonBody != null) {
-                byte[] bytes = jsonBody.json.getBytes(StandardCharsets.UTF_8);
+                byte[] bytes = TomatoLoginProtocol.requestBody(jsonBody.json, authorization).getBytes(StandardCharsets.UTF_8);
                 try {
-                    httpsURLConnection.setDoOutput(true);
-                    httpsURLConnection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    httpsURLConnection.setFixedLengthStreamingMode(bytes.length);
-                    OutputStream outputStream = httpsURLConnection.getOutputStream();
-                    try {
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    connection.setFixedLengthStreamingMode(bytes.length);
+                    try (OutputStream outputStream = connection.getOutputStream()) {
                         outputStream.write(bytes);
-                        if (outputStream != null) {
-                            outputStream.close();
-                        }
+                    } finally {
                         Arrays.fill(bytes, (byte) 0);
-                    } catch (Throwable th) {
-                        if (outputStream != null) {
-                            try {
-                                outputStream.close();
-                            } catch (Throwable th2) {
-                                th.addSuppressed(th2);
-                            }
-                        }
-                        throw th;
                     }
-                } catch (Throwable th3) {
+                } catch (Throwable th) {
                     Arrays.fill(bytes, (byte) 0);
-                    throw th3;
+                    throw th;
                 }
             }
-            int responseCode = httpsURLConnection.getResponseCode();
-            Headers.Builder builder = new Headers.Builder();
-            for (Map.Entry entry : httpsURLConnection.getHeaderFields().entrySet()) {
+            if (chain.call().isCanceled()) {
+                throw new IOException("Consulta cancelada.");
+            }
+            int responseCode = connection.getResponseCode();
+            Headers.Builder headers = new Headers.Builder();
+            for (Map.Entry<String, List<String>> entry : connection.getHeaderFields().entrySet()) {
                 if (entry.getKey() != null) {
-                    Iterator it = ((List) entry.getValue()).iterator();
-                    while (it.hasNext()) {
-                        builder.add((String) entry.getKey(), (String) it.next());
+                    Iterator<String> values = entry.getValue().iterator();
+                    while (values.hasNext()) {
+                        headers.add(entry.getKey(), values.next());
                     }
                 }
             }
-            ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-            InputStream errorStream = responseCode >= 400 ? httpsURLConnection.getErrorStream() : httpsURLConnection.getInputStream();
-            if (errorStream != null) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            InputStream stream = responseCode >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            if (stream != null) {
                 try {
-                    byte[] bArr = new byte[8192];
+                    byte[] buffer = new byte[8192];
                     while (true) {
-                        int i = errorStream.read(bArr);
-                        if (i != -1) {
-                            if (chain.call().isCanceled()) {
-                                throw new IOException("Consulta cancelada.");
-                            }
-                            if (byteArrayOutputStream.size() + i > 4194304) {
-                                throw new IOException("Resposta Tomato excedeu o limite.");
-                            }
-                            byteArrayOutputStream.write(bArr, 0, i);
-                        } else {
-                            if (errorStream == null) {
-                                break;
-                            }
-                            errorStream.close();
-                            break;
+                        int read = stream.read(buffer);
+                        if (read == -1) break;
+                        if (chain.call().isCanceled()) {
+                            throw new IOException("Consulta cancelada.");
                         }
-                    }
-                } catch (Throwable th4) {
-                    if (errorStream != null) {
-                        try {
-                            errorStream.close();
-                        } catch (Throwable th5) {
-                            th4.addSuppressed(th5);
+                        if (output.size() + read > 4194304) {
+                            throw new IOException("Resposta Tomato excedeu o limite.");
                         }
+                        output.write(buffer, 0, read);
                     }
-                    throw th4;
+                } finally {
+                    stream.close();
                 }
             }
-            if (responseCode == 401) {
-                this.rejected.run();
-            }
-            String responseMessage = httpsURLConnection.getResponseMessage();
-            Response.Builder builderCode = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(responseCode);
-            if (responseMessage == null) {
-                responseMessage = "";
-            }
-            Response responseBuild = builderCode.message(responseMessage).headers(builder.build()).body(ResponseBody.create(byteArrayOutputStream.toByteArray(), MediaType.parse(httpsURLConnection.getContentType()))).sentRequestAtMillis(jCurrentTimeMillis).receivedResponseAtMillis(System.currentTimeMillis()).build();
-            httpsURLConnection.disconnect();
-            return responseBuild;
-        } catch (Throwable th6) {
-            httpsURLConnection.disconnect();
-            throw th6;
+            return new RawResponse(responseCode, connection.getResponseMessage(), headers.build(), output.toByteArray());
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static boolean isAuthFailure(RawResponse response) {
+        if (response.code == 401) return true;
+        if (response.code != 403) return false;
+        try {
+            JSONObject body = new JSONObject(response.bodyText());
+            String message = body.optString("message", "").trim().toLowerCase(Locale.ROOT);
+            String code = TomatoLoginProtocol.errorCode(body).toLowerCase(Locale.ROOT);
+            return message.contains("authentication failed") || message.contains("unauthorized")
+                    || code.contains("access_token") || code.contains("unauthorized") || code.contains("unauthenticated");
+        } catch (Exception ignored) {
+            return false;
         }
     }
 }

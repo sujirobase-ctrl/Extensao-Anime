@@ -15,7 +15,7 @@ final class TomatoEpisodeRows {
         for (int index = 0; index < page.length(); index++) {
             JSONObject row = page.optJSONObject(index);
             if (row == null) continue;
-            int id = row.optInt("ep_id");
+            int id = row.has("id") ? row.optInt("id") : row.optInt("ep_id");
             if (id > 0 && seenIds.add(id)) valid.add(row);
         }
         return valid;

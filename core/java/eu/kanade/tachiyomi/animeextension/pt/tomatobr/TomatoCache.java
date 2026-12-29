@@ -28,6 +28,44 @@ public final class TomatoCache {
         this.limit = j;
     }
 
+    // Per-source memory only. Keep public catalog fields, never the request or credentials.
+    static final class RecentCatalog {
+        private final java.util.LinkedHashMap<String, String> rows = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String, Long> expires = new java.util.HashMap<>();
+
+        synchronized void remember(String key, JSONObject result, long now) throws JSONException {
+            if (result.has("status") && !result.optBoolean("status")) return;
+            int separator = key.indexOf('|');
+            if (separator < 0) return;
+            String path = key.substring(0, separator);
+            JSONObject safe = publicData(path, result);
+            if (safe == null) return;
+            String value = safe.toString();
+            rows.remove(key);
+            expires.remove(key);
+            if (value.length() > 131072 || (safe.has("result") && safe.getJSONArray("result").length() == 0)
+                    || (safe.has("data") && safe.getJSONArray("data").length() == 0)) return;
+            if (rows.size() >= 16) {
+                String first = rows.keySet().iterator().next();
+                rows.remove(first);
+                expires.remove(first);
+            }
+            rows.put(key, value);
+            expires.put(key, now + 900000L);
+        }
+
+        synchronized String fallback(String key, int code, long now) {
+            if (!fallbackStatus(code)) return null;
+            Long until = expires.get(key);
+            if (until == null || now >= until) {
+                rows.remove(key);
+                expires.remove(key);
+                return null;
+            }
+            return rows.get(key);
+        }
+    }
+
     public static boolean fallbackStatus(int i) {
         return TomatoFeed.temporaryFailure(i);
     }

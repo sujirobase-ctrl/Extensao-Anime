@@ -50,8 +50,11 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
     private static final String LANGUAGE_KEY = "tomato_language";
     private static final String QUALITY_KEY = "tomato_quality";
-    private static final String TOKEN_KEY = "tomato_account_token";
+    static final String TOKEN_KEY = "tomato_account_token";
     private volatile Context appContext;
+    protected final void rememberContext(Context context) {
+        appContext = context.getApplicationContext();
+    }
     private final Map<Integer, SAnime> cardCache = new ConcurrentHashMap();
     private long lastMissingNotice;
     private volatile SharedPreferences preferences;
@@ -85,7 +88,7 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
         if (this.tomatoClient == null) {
             synchronized (this) {
                 if (this.tomatoClient == null) {
-                    this.tomatoClient = super.getClient().newBuilder().addInterceptor(new TomatoTransport(new Runnable() {
+                    this.tomatoClient = super.getClient().newBuilder().addInterceptor(new TomatoTransport(getSourcePreferences(), new Runnable() {
                         @Override // java.lang.Runnable
                         public final void run() {
                             TomatoBR.this.onSessionRejected();
@@ -148,35 +151,80 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
     public void setupPreferenceScreen(final PreferenceScreen preferenceScreen) {
         this.appContext = preferenceScreen.getContext().getApplicationContext();
         this.preferences = preferenceScreen.getContext().getApplicationContext().getSharedPreferences("source_" + getId(), 0);
-        final Preference preference = new Preference(preferenceScreen.getContext());
-        preference.setKey("tomato_login_action");
-        preference.setPersistent(false);
-        preference.setTitle("Entrar no Tomato");
-        preference.setSummary(loginSummary());
-        preference.setOnPreferenceClickListener(new Preference.OnPreferenceClickListener() {
-            public final boolean onPreferenceClick(Preference preference2) {
-                return TomatoBR.this.openLogin(preferenceScreen, preference, preference2);
-            }
-        });
-        preferenceScreen.addPreference(preference);
-        EditTextPreference editTextPreference = new EditTextPreference(preferenceScreen.getContext());
-        editTextPreference.setPersistent(false);
-        editTextPreference.setKey(TOKEN_KEY);
-        editTextPreference.setTitle("Token da sua conta Tomato");
-        editTextPreference.setSummary("Alternativa ao login. A sessão é salva apenas neste aplicativo.");
-        editTextPreference.setOnBindEditTextListener(new EditTextPreference.OnBindEditTextListener() {
-            public final void onBindEditText(EditText editText) {
-                editText.setInputType(129);
-            }
-        });
-        editTextPreference.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-            public final boolean onPreferenceChange(Preference preference2, Object obj) {
-                return TomatoBR.this.saveManualToken(preference, preference2, obj);
-            }
-        });
-        preferenceScreen.addPreference(editTextPreference);
+        // Dartotsu forwards typed changes but drops plain click actions.
+        if ("ani.aayush262.dartotsu".equals(appContext.getPackageName())) {
+            ListPreference login = new ListPreference(preferenceScreen.getContext());
+            login.setKey("tomato_login_dialog");
+            login.setPersistent(false);
+            login.setTitle("Entrar no Tomato");
+            login.setSummary(loginSummary());
+            login.setEntries(new String[]{"Abrir login", "Cancelar"});
+            login.setEntryValues(new String[]{"open", "cancel"});
+            login.setValue("cancel");
+            login.setOnPreferenceChangeListener((pref, value) -> {
+                if ("open".equals(value)) {
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> showHostLogin(login));
+                }
+                return false;
+            });
+            preferenceScreen.addPreference(login);
+        } else {
+            final Preference preference = new Preference(preferenceScreen.getContext());
+            preference.setKey("tomato_login_action");
+            preference.setPersistent(false);
+            preference.setTitle("Entrar no Tomato");
+            preference.setSummary(loginSummary());
+            preference.setOnPreferenceClickListener(new Preference.OnPreferenceClickListener() {
+                public final boolean onPreferenceClick(Preference preference2) {
+                    return TomatoBR.this.openLogin(preferenceScreen, preference, preference2);
+                }
+            });
+            preferenceScreen.addPreference(preference);
+            EditTextPreference editTextPreference = new EditTextPreference(preferenceScreen.getContext());
+            editTextPreference.setPersistent(false);
+            editTextPreference.setKey(TOKEN_KEY);
+            editTextPreference.setTitle("Token da sua conta Tomato");
+            editTextPreference.setSummary("Alternativa ao login. A sessão é salva apenas neste aplicativo.");
+            editTextPreference.setOnBindEditTextListener(new EditTextPreference.OnBindEditTextListener() {
+                public final void onBindEditText(EditText editText) {
+                    editText.setInputType(129);
+                }
+            });
+            editTextPreference.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                public final boolean onPreferenceChange(Preference preference2, Object obj) {
+                    return TomatoBR.this.saveManualToken(preference, preference2, obj);
+                }
+            });
+            preferenceScreen.addPreference(editTextPreference);
+        }
         addChoice(preferenceScreen, LANGUAGE_KEY, "Episódios", new String[]{"Todos", "Legendado", "Dublado"}, "Todos");
         addChoice(preferenceScreen, QUALITY_KEY, "Qualidade preferida", new String[]{"1080p", "720p", "480p"}, "1080p");
+    }
+
+    // The bridge creates preferences with an Application, which cannot host a dialog.
+    private void showHostLogin(Preference login) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            for (android.view.View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                if (!root.isAttachedToWindow() || !root.hasWindowFocus()) continue;
+                android.view.ViewGroup content = root.findViewById(android.R.id.content);
+                if (content == null || content.getChildCount() == 0) continue;
+                Context ctx = content.getChildAt(0).getContext();
+                while (ctx instanceof android.content.ContextWrapper) {
+                    if (ctx instanceof android.app.Activity) {
+                        android.app.Activity host = (android.app.Activity) ctx;
+                        if (!host.isFinishing() && !host.isDestroyed() && host.getPackageName().equals(appContext.getPackageName())) {
+                            TomatoLogin.show(host, getSourcePreferences(), TOKEN_KEY, () -> onLoginSaved(login));
+                            return;
+                        }
+                        break;
+                    }
+                    Context next = ((android.content.ContextWrapper) ctx).getBaseContext();
+                    if (next == ctx) break;
+                    ctx = next;
+                }
+            }
+        }
+        android.widget.Toast.makeText(appContext, "Abra o login com o Dartotsu em primeiro plano no Android 10 ou superior.", 1).show();
     }
 
         boolean openLogin(PreferenceScreen preferenceScreen, final Preference preference, Preference preference2) {
@@ -243,11 +291,11 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
     }
 
     private String token() {
-        String strNormalizeToken = normalizeToken(getSourcePreferences().getString(TOKEN_KEY, ""));
-        if (strNormalizeToken.isEmpty()) {
+        String access = TomatoAuthStore.accessToken(getSourcePreferences());
+        if (access == null || access.isEmpty()) {
             throw new IllegalStateException("Abra Tomato BR > Entrar no Tomato para salvar sua sessão.");
         }
-        return strNormalizeToken;
+        return access;
     }
 
     protected Headers.Builder headersBuilder() {
@@ -258,7 +306,7 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
         if (!str.startsWith("/") || str.startsWith("//") || str.contains("://")) {
             throw new IllegalArgumentException("Rota Tomato inválida.");
         }
-        Request.Builder builderHeader = new Request.Builder().url(API + str).headers(headersBuilder().build()).header("Authorization", "Bearer " + token()).header("Cache-Control", "no-cache").header("request-time", Long.toString(System.currentTimeMillis())).header("x-app", "1.4.3");
+        Request.Builder builderHeader = new Request.Builder().url(API + str).headers(headersBuilder().build()).header("Authorization", "Bearer " + token()).header("Cache-Control", "no-cache");
         if (jSONObject != null) {
             String string = jSONObject.toString();
             builderHeader.post(RequestBody.create(string, JSON)).tag(TomatoTransport.JsonBody.class, new TomatoTransport.JsonBody(string));
@@ -287,6 +335,9 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
     }
 
     private JSONObject authenticatedJson(Response response) {
+        if ("1".equals(response.headers().get("X-Tomato-Local-Cache"))) {
+            notifySearchMessage("Tomato indisponível. Dados do catálogo salvos há menos de 15 minutos.");
+        }
         if (response.code() != 401) {
             response.code();
         } else {
@@ -302,13 +353,24 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
                 if (iCode == 401) {
                     throw new IllegalStateException("Sessão Tomato expirada ou acesso recusado. Abra Tomato BR > Entrar no Tomato para renovar.");
                 }
+                String text = response.body() == null ? "" : response.body().string();
+                JSONObject jSONObject;
+                try {
+                    jSONObject = new JSONObject(text);
+                } catch (JSONException parse) {
+                    if (!response.isSuccessful()) {
+                        throw new IllegalStateException("A API Tomato respondeu HTTP " + iCode + ".");
+                    }
+                    throw new IllegalStateException("Resposta da API Tomato em formato inesperado.", parse);
+                }
                 if (!response.isSuccessful()) {
-                    throw new IllegalStateException("A API Tomato respondeu HTTP " + iCode + ".");
+                    String message = jSONObject.optString("message", "").trim();
+                    if (iCode == 403 && (message.equalsIgnoreCase("authentication failed")
+                            || jSONObject.optInt("status_code", 0) == 403)) {
+                        throw new IllegalStateException("Sessão Tomato expirada ou acesso recusado. Abra Tomato BR > Entrar no Tomato para renovar.");
+                    }
+                    throw new IllegalStateException(TomatoLoginProtocol.errorMessage(jSONObject, iCode));
                 }
-                if (response.body() == null) {
-                    throw new IllegalStateException("Resposta vazia da API Tomato.");
-                }
-                JSONObject jSONObject = new JSONObject(response.body().string());
                 if (jSONObject.has("status") && Boolean.FALSE.equals(jSONObject.opt("status"))) {
                     throw new IllegalStateException("A API Tomato recusou a consulta. Verifique sua sessão e o conteúdo solicitado.");
                 }
@@ -318,7 +380,7 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
                 response.close();
                 throw th;
             }
-        } catch (IOException | JSONException e) {
+        } catch (IOException e) {
             throw new IllegalStateException("Resposta da API Tomato em formato inesperado.", e);
         }
     }
@@ -587,11 +649,9 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
             String label = season.optString("season_name", "")
                     .replaceFirst("(?i)^\\s*\\((?:legendado|dublado)\\)\\s*", "").trim();
             for (int page = 0; page < 200; page++) {
-                JSONObject body = new JSONObject();
-                put(body, "token", token());
-                put(body, "page", page);
-                put(body, "order", "ASC");
-                JSONArray rows = execute(request("/season/" + id + "/episodes", body)).optJSONArray("data");
+                JSONObject pageJson = execute(request(
+                        "/v3/seasons/" + id + "/episodes?order=asc&limit=25&offset=" + (page * 25), null));
+                JSONArray rows = pageJson.optJSONArray("episodes");
                 if (rows == null) {
                     throw new IllegalStateException("Lista de episódios Tomato em formato inesperado.");
                 }
@@ -599,13 +659,17 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
                 for (JSONObject row : TomatoEpisodeRows.unique(rows, seenIds)) {
                     SEpisode episode = episodeFromJson(row, number, audio);
                     if (parsedNumber == 0 && !label.isEmpty()) {
+                        String rowName = row.optString("name", "").trim();
+                        if (rowName.isEmpty()) rowName = row.optString("ep_name", "").trim();
+                        if (rowName.isEmpty()) rowName = "Episódio " + episode.getEpisode_number();
                         episode.setScanlator(audio + " • " + label);
-                        episode.setName("[" + audio + "] " + label + " • "
-                                + row.optString("ep_name", "Episódio " + episode.getEpisode_number()));
+                        episode.setName("[" + audio + "] " + label + " • " + rowName);
                     }
                     episodes.add(episode);
                 }
-                if (rows.length() < 25 || before == episodes.size()) break;
+                JSONObject pagination = pageJson.optJSONObject("pagination");
+                boolean hasMore = pagination != null && pagination.optBoolean("has_more", false);
+                if (!hasMore || rows.length() == 0 || before == episodes.size()) break;
                 if (page == 199) {
                     throw new IllegalStateException("Lista de episódios excedeu o limite de páginas. Tente outra temporada.");
                 }
@@ -616,17 +680,23 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
     }
 
     public static SEpisode episodeFromJson(JSONObject jSONObject, int i, String str) {
-        int iOptInt = jSONObject.optInt("ep_id");
-        if (iOptInt <= 0) {
+        int id = jSONObject.optInt("id", 0);
+        if (id <= 0) {
+            id = jSONObject.optInt("ep_id");
+        }
+        if (id <= 0) {
             throw new IllegalStateException("Episódio Tomato sem ID.");
         }
-        float fOptDouble = (float) jSONObject.optDouble("ep_number", 0.0d);
-        String strTrim = jSONObject.optString("ep_name", "").trim();
+        float fOptDouble = (float) jSONObject.optDouble("number", jSONObject.optDouble("ep_number", 0.0d));
+        String strTrim = jSONObject.optString("name", "").trim();
+        if (strTrim.isEmpty()) {
+            strTrim = jSONObject.optString("ep_name", "").trim();
+        }
         if (strTrim.isEmpty()) {
             strTrim = "Episódio " + fOptDouble;
         }
         SEpisode sEpisodeCreate = SEpisode.Companion.create();
-        sEpisodeCreate.setUrl("/v2/anime/episode/" + iOptInt + "/stream");
+        sEpisodeCreate.setUrl("/v3/episodes/" + id + "/stream");
         sEpisodeCreate.setName("[" + str + "] T" + i + " • " + strTrim);
         sEpisodeCreate.setEpisode_number(fOptDouble);
         sEpisodeCreate.setScanlator(str + " • Temporada " + i);
@@ -719,10 +789,17 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
 
     private static String episodePath(SEpisode sEpisode) {
         String url = sEpisode.getUrl();
-        if (!url.matches("/v2/anime/episode/[0-9]+/stream")) {
+        if (url == null) {
             throw new IllegalArgumentException("ID de episódio Tomato inválido.");
         }
-        return url;
+        if (url.matches("/v3/episodes/[0-9]+/stream")) {
+            return url;
+        }
+        if (url.matches("/v2/anime/episode/[0-9]+/stream")) {
+            String[] parts = url.split("/");
+            return "/v3/episodes/" + parts[4] + "/stream";
+        }
+        throw new IllegalArgumentException("ID de episódio Tomato inválido.");
     }
 
     private static String numericId(String str) {
@@ -737,6 +814,43 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
             return null;
         }
         return str;
+    }
+
+    // Newer Aniyomi source-api (Anikku, Dartotsu, Animiru): season fallback and video URL hooks.
+    public Request seasonListRequest(SAnime sAnime) {
+        return animeDetailsRequest(sAnime);
+    }
+
+    public List<SAnime> seasonListParse(Response response) {
+        JSONObject details = authenticatedJson(response);
+        JSONObject meta = details.optJSONObject("anime_details");
+        if (meta == null) {
+            throw new IllegalStateException("Ficha Tomato em formato inesperado.");
+        }
+        String thumb = nonempty(meta.optString("anime_cover_url", meta.optString("anime_cape_url")));
+        ArrayList<SAnime> out = new ArrayList<>();
+        for (String[] row : TomatoFeed.seasons(details)) {
+            SAnime item = SAnime.Companion.create();
+            item.setUrl(row[0]);
+            item.setTitle(row[1]);
+            if (thumb != null) item.setThumbnail_url(thumb);
+            out.add(item);
+        }
+        return out;
+    }
+
+    public SEpisode episodeVideoParse(Response response) {
+        JSONObject json = authenticatedJson(response);
+        SEpisode episode = SEpisode.Companion.create();
+        String name = json.optString("name", "").trim();
+        episode.setName(name.isEmpty() ? "Episódio" : name);
+        episode.setUrl(response.request().url().toString());
+        episode.setEpisode_number((float) json.optDouble("number", 0));
+        return episode;
+    }
+
+    public String videoUrlParse(Response response) {
+        return response.request().url().toString();
     }
 
     private static void put(JSONObject jSONObject, String str, Object obj) {

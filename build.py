@@ -1,4 +1,5 @@
 import subprocess as sp,os,pathlib,zipfile,sys,shutil
+import xml.etree.ElementTree as ET
 P=pathlib.Path
 os.chdir(P(__file__).resolve().parent)
 def run(*a):sp.run(list(map(str,a)),check=True)
@@ -61,11 +62,12 @@ with zipfile.ZipFile('base.apk','a') as z:
  z.write('dex/classes.dex','classes.dex')
  for asset in ['titles.tsv','LICENSE-data.txt','air.json','seasons.json','editions.tsv']:z.write(asset,'assets/'+asset,compress_type=zipfile.ZIP_DEFLATED)
 run(sdk/'zipalign.exe','-f','4','base.apk','aligned.apk')
-apk='Tomato-BR-Plus-V1.apk'
+version=ET.parse('AndroidManifest.xml').getroot().get('{http://schemas.android.com/apk/res/android}versionName')
+apk='Tomato-BR-Plus-'+version+'.apk'
 sign=['java','-jar',sdk/'lib/apksigner.jar']
 if args.keystore:
- run(*sign,'sign','--ks',args.keystore.resolve(),'--ks-key-alias',args.key_alias,'--ks-pass','env:APK_STORE_PASSWORD','--out','Tomato-BR-Plus-V1.apk','aligned.apk')
- run(*sign,'verify','Tomato-BR-Plus-V1.apk')
+ run(*sign,'sign','--ks',args.keystore.resolve(),'--ks-key-alias',args.key_alias,'--ks-pass','env:APK_STORE_PASSWORD','--out',apk,'aligned.apk')
+ run(*sign,'verify',apk)
 else:
- shutil.copyfile('aligned.apk','Tomato-BR-Plus-V1-unsigned.apk')
+ shutil.copyfile('aligned.apk',apk.replace('.apk','-unsigned.apk'))
  print('Unsigned APK created. Supply --keystore and --key-alias to sign a local build.')

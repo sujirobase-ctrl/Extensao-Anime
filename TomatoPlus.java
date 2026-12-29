@@ -20,6 +20,7 @@ public final class TomatoPlus extends TomatoBR {
  public SharedPreferences getSourcePreferences(){
   try{
    Context ctx=(Context)Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
+   rememberContext(ctx);
    return ctx.getSharedPreferences("source_"+ID,Context.MODE_PRIVATE);
   }catch(Exception ex){throw new IllegalStateException("Não foi possível abrir as preferências",ex);}
  }
