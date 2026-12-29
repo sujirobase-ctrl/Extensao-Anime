@@ -88,7 +88,10 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
         if (this.tomatoClient == null) {
             synchronized (this) {
                 if (this.tomatoClient == null) {
-                    this.tomatoClient = super.getClient().newBuilder().addInterceptor(new TomatoTransport(getSourcePreferences(), new Runnable() {
+                    SharedPreferences prefs = getSourcePreferences();
+                    Context context = this.appContext;
+                    java.io.File cacheDir = context == null ? null : new java.io.File(context.getCacheDir(), "tomato_catalog");
+                    this.tomatoClient = super.getClient().newBuilder().addInterceptor(new TomatoTransport(prefs, cacheDir, new Runnable() {
                         @Override // java.lang.Runnable
                         public final void run() {
                             TomatoBR.this.onSessionRejected();
@@ -336,7 +339,7 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
 
     private JSONObject authenticatedJson(Response response) {
         if ("1".equals(response.headers().get("X-Tomato-Local-Cache"))) {
-            notifySearchMessage("Tomato indisponível. Dados do catálogo salvos há menos de 15 minutos.");
+            notifySearchMessage("Tomato indisponível. Exibindo dados do catálogo salvos neste aparelho.");
         }
         if (response.code() != 401) {
             response.code();
@@ -394,55 +397,88 @@ public class TomatoBR extends AnimeHttpSource implements ConfigurableAnimeSource
     }
 
     protected AnimesPage popularAnimeParse(Response response) {
-        return feed(authenticatedJson(response), false);
+        JSONObject json = authenticatedJson(response);
+        if ("search".equals(response.headers().get("X-Tomato-Fallback"))) return searchCatalog(json);
+        return feed(json, false);
     }
 
     protected AnimesPage latestUpdatesParse(Response response) {
-        return feed(authenticatedJson(response), true);
+        JSONObject json = authenticatedJson(response);
+        if ("search".equals(response.headers().get("X-Tomato-Fallback"))) return searchCatalog(json);
+        return feed(json, true);
+    }
+
+    private static AnimesPage searchCatalog(JSONObject json) {
+        ArrayList<SAnime> out = new ArrayList<>();
+        for (String[] row : TomatoFeed.searchRows(json)) {
+            SAnime anime = SAnime.Companion.create();
+            anime.setUrl("/v2/anime/" + row[0]);
+            anime.setTitle(row[1]);
+            anime.setThumbnail_url(nonempty(row[2]));
+            anime.setGenre(nonempty(row[3]));
+            out.add(anime);
+        }
+        return new AnimesPage(out, false);
     }
 
     private AnimesPage feed(JSONObject jSONObject, boolean z) {
-        JSONArray jSONArrayOptJSONArray;
-        int iOptInt;
-        LinkedHashMap<Integer, JSONObject> linkedHashMap = new LinkedHashMap<>();
-        JSONArray jSONArrayOptJSONArray2 = jSONObject.optJSONArray("data");
-        if (jSONArrayOptJSONArray2 == null) {
+        JSONArray groups = jSONObject.optJSONArray("data");
+        if (groups == null) {
             throw new IllegalStateException("Feed Tomato em formato inesperado.");
         }
-        for (int i = 0; i < jSONArrayOptJSONArray2.length(); i++) {
-            JSONObject jSONObjectOptJSONObject = jSONArrayOptJSONArray2.optJSONObject(i);
-            if (jSONObjectOptJSONObject != null && ((!z || jSONObjectOptJSONObject.optInt("type") == 7) && (jSONArrayOptJSONArray = jSONObjectOptJSONObject.optJSONArray("data")) != null)) {
-                for (int i2 = 0; i2 < jSONArrayOptJSONArray.length(); i2++) {
-                    JSONObject jSONObjectOptJSONObject2 = jSONArrayOptJSONArray.optJSONObject(i2);
-                    if (jSONObjectOptJSONObject2 != null && (iOptInt = jSONObjectOptJSONObject2.optInt("anime_id", jSONObjectOptJSONObject2.optInt("ep_anime_id"))) > 0 && !linkedHashMap.containsKey(Integer.valueOf(iOptInt))) {
-                        linkedHashMap.put(Integer.valueOf(iOptInt), jSONObjectOptJSONObject2);
+        boolean hasRelevantGroup = false;
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject group = groups.optJSONObject(i);
+            if (group == null) continue;
+            int type = group.optInt("type");
+            if (type == 7 || (!z && type == 3)) {
+                hasRelevantGroup = true;
+                break;
+            }
+        }
+        LinkedHashMap<Integer, JSONObject> cards = new LinkedHashMap<>();
+        for (int i = 0; i < groups.length() && cards.size() < 40; i++) {
+            JSONObject group = groups.optJSONObject(i);
+            if (group == null) continue;
+            int type = group.optInt("type");
+            boolean selected = z ? type == 7 : (type == 3 || type == 7);
+            if (!z && !hasRelevantGroup) selected = true;
+            if (!selected) continue;
+            JSONArray rows = group.optJSONArray("data");
+            if (rows == null) continue;
+            for (int j = 0; j < rows.length() && cards.size() < 40; j++) {
+                JSONObject row = rows.optJSONObject(j);
+                if (row == null) continue;
+                int id = row.optInt("anime_id", row.optInt("ep_anime_id"));
+                if (id > 0 && !cards.containsKey(id)) cards.put(id, row);
+            }
+        }
+        ArrayList<SAnime> out = new ArrayList<>();
+        for (Map.Entry<Integer, JSONObject> entry : cards.entrySet()) {
+            Integer key = entry.getKey();
+            SAnime anime = this.cardCache.get(key);
+            if (anime == null) {
+                JSONObject row = entry.getValue();
+                String name = row.optString("anime_name", "").trim();
+                if (name.isEmpty()) {
+                    try {
+                        anime = animeFromDetails(execute(request("/v2/anime/" + key, null)));
+                    } catch (RuntimeException e) {
+                        continue; // one failed card must not hide the whole catalog
                     }
-                }
-            }
-        }
-        ArrayList arrayList = new ArrayList();
-        for (Map.Entry entry : linkedHashMap.entrySet()) {
-            SAnime sAnimeAnimeFromDetails = this.cardCache.get(entry.getKey());
-            if (sAnimeAnimeFromDetails == null) {
-                JSONObject jSONObject2 = (JSONObject) entry.getValue();
-                String strTrim = jSONObject2.optString("anime_name", "").trim();
-                if (strTrim.isEmpty()) {
-                    sAnimeAnimeFromDetails = animeFromDetails(execute(request("/v2/anime/" + entry.getKey(), null)));
                 } else {
-                    SAnime sAnimeCreate = SAnime.Companion.create();
-                    sAnimeCreate.setUrl("/v2/anime/" + entry.getKey());
-                    sAnimeCreate.setTitle(strTrim);
-                    sAnimeCreate.setThumbnail_url(nonempty(jSONObject2.optString("thumbnail")));
-                    sAnimeAnimeFromDetails = sAnimeCreate;
+                    SAnime card = SAnime.Companion.create();
+                    card.setUrl("/v2/anime/" + key);
+                    card.setTitle(name);
+                    card.setThumbnail_url(nonempty(row.optString("thumbnail")));
+                    anime = card;
                 }
-                if (this.cardCache.size() >= 150) {
-                    this.cardCache.clear();
-                }
-                this.cardCache.put((Integer) entry.getKey(), sAnimeAnimeFromDetails);
+                if (this.cardCache.size() >= 150) this.cardCache.clear();
+                this.cardCache.put(key, anime);
             }
-            arrayList.add(sAnimeAnimeFromDetails);
+            out.add(anime);
         }
-        return new AnimesPage(arrayList, false);
+        return new AnimesPage(out, false);
     }
 
     protected Request searchAnimeRequest(int i, String str, AnimeFilterList animeFilterList) {

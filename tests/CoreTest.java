@@ -41,8 +41,10 @@ public final class CoreTest {
         check(TomatoFeed.readCatalog(recovered) == 200 && recovered.waited == 500, "search recovers after 500");
         Probe twice = new Probe(500, 503, 200);
         check(TomatoFeed.readCatalog(twice) == 200 && twice.waited == 1500, "bounded backoff");
-        Probe failed = new Probe(500, 500, 502);
-        check(TomatoFeed.readCatalog(failed) == 502 && failed.calls == 3, "preserve final failure");
+        Probe failed = new Probe(500, 500, 502, 503, 500);
+        check(TomatoFeed.readCatalog(failed) == 500 && failed.calls == 5, "preserve final failure");
+        Probe patient = new Probe(500, 500, 500, 500, 200);
+        check(TomatoFeed.readCatalog(patient) == 200 && patient.waited == 6500, "long bounded backoff");
         for (int status : new int[]{200, 401, 403, 404, 429}) {
             Probe once = new Probe(status);
             check(TomatoFeed.readCatalog(once) == status && once.calls == 1, "single request " + status);
@@ -146,6 +148,11 @@ public final class CoreTest {
             JSONObject loaded = cache.load("fixture");
             check(loaded != null && !loaded.toString().contains("fixture-private"),
                     "disk cache contains public fields only");
+            JSONObject fresh = cache.loadIfFresh("fixture", System.currentTimeMillis(), 60000L);
+            check(fresh != null && !fresh.toString().contains("fixture-private"),
+                    "fresh disk cache loads public fields only");
+            check(cache.loadIfFresh("fixture", System.currentTimeMillis() + 120000L, 60000L) == null,
+                    "expired disk cache is ignored");
         } finally {
             try (java.util.stream.Stream<Path> files = Files.walk(cacheDir)) {
                 files.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -178,6 +185,19 @@ public final class CoreTest {
         check(plainRows.size() == 1 && "/v2/anime/78".equals(plainRows.get(0)[0])
                 && "Plain Fixture".equals(plainRows.get(0)[1]), "details without seasons keep one entry");
         check(TomatoFeed.seasons(new JSONObject()).isEmpty(), "missing details produce no seasons");
+        JSONObject fallbackSearch = new JSONObject().put("result", new JSONArray()
+                .put(new JSONObject().put("id", 7).put("name", "Fixture A").put("image", "https://img/7.jpg")
+                        .put("tags", "Ação").put("token", "private"))
+                .put(new JSONObject().put("id", 7).put("name", "Duplicate Fixture"))
+                .put(new JSONObject().put("id", 0).put("name", "No id"))
+                .put(new JSONObject().put("id", 8).put("name", "  ")));
+        java.util.List<String[]> fallbackRows = TomatoFeed.searchRows(fallbackSearch);
+        check(fallbackRows.size() == 1 && "7".equals(fallbackRows.get(0)[0])
+                && "Fixture A".equals(fallbackRows.get(0)[1])
+                && "https://img/7.jpg".equals(fallbackRows.get(0)[2])
+                && "Ação".equals(fallbackRows.get(0)[3]), "feed fallback maps search rows");
+        check(!fallbackRows.get(0)[3].contains("private"), "feed fallback drops private fields");
+        check(TomatoFeed.searchRows(new JSONObject()).isEmpty(), "empty fallback search");
         List<TomatoAudio.Entry> entries = Arrays.asList(
                 new TomatoAudio.Entry(1, 9, 1, "Season I", "Dublado"),
                 new TomatoAudio.Entry(2, 9, 1, "Season I", "Legendado"),

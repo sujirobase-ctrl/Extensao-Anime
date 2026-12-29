@@ -214,6 +214,19 @@ public final class TomatoCache {
         }
     }
 
+    /** Loads a cached public response only when its file is newer than the TTL. */
+    public synchronized JSONObject loadIfFresh(String str, long nowMillis, long ttlMillis) {
+        try {
+            File file = file(str);
+            if (!file.isFile() || file.length() > 4194304) return null;
+            long age = nowMillis - file.lastModified();
+            if (age < 0 || age > ttlMillis) return null;
+            return load(str);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public synchronized JSONObject load(String str) {
         try {
             File file = file(str);

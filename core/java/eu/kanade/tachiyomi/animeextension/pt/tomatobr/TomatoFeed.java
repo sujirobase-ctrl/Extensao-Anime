@@ -24,7 +24,8 @@ public final class TomatoFeed {
     // Only the catalog search POST is read-only. Never replay login or session changes.
     static <T> T readCatalog(CatalogAttempt<T> attempt) throws java.io.IOException {
         T response = attempt.send();
-        for (int delay = 500; delay <= 1000; delay *= 2) {
+        int[] delays = {500, 1000, 2000, 3000};
+        for (int delay : delays) {
             if (!temporaryFailure(attempt.status(response)) || attempt.retryAfter(response)) break;
             attempt.pause(delay);
             response = attempt.send();
@@ -59,6 +60,23 @@ public final class TomatoFeed {
             }
         }
         if (out.isEmpty()) out.add(new String[]{"/v2/anime/" + animeId, animeName});
+        return out;
+    }
+
+    /** Rows (id, title, image, tags) from a /v2/content/search response, deduplicated. */
+    public static java.util.List<String[]> searchRows(JSONObject json) {
+        java.util.ArrayList<String[]> out = new java.util.ArrayList<>();
+        JSONArray rows = json == null ? null : json.optJSONArray("result");
+        if (rows == null) return out;
+        java.util.HashSet<Integer> seen = new java.util.HashSet<>();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            int id = row.optInt("id");
+            String name = row.optString("name", "").trim();
+            if (id <= 0 || name.isEmpty() || !seen.add(id)) continue;
+            out.add(new String[]{String.valueOf(id), name, row.optString("image", ""), row.optString("tags", "")});
+        }
         return out;
     }
 

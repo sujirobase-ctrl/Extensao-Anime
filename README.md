@@ -14,7 +14,8 @@ O Tomato_V2 usa uma chave de assinatura nova (`CN=Extension Compatibility Lab`),
 - Login e renovação v3 (`POST /v3/auth/login`, `POST /v3/auth/refresh`) com `refresh_token`, `device_model` e access token JWT. A renovação não exige o `proof` nativo. A sessão fica em JSON nas preferências locais do aplicativo e é renovada automaticamente perto de expirar ou após 401/403.
 - Temporadas em `/v3/seasons/{id}/episodes` (paginação por `offset`/`limit`) e streams em `/v3/episodes/{id}/stream`.
 - Compatibilidade com a API nova de fontes Aniyomi usada por Anikku, Animiru e Dartotsu: `seasonListRequest`/`seasonListParse`, `episodeVideoParse` e `videoUrlParse`, além dos métodos antigos. No Dartotsu, o login fica em **Entrar no Tomato → Abrir login**.
-- Quando o Tomato responde 5xx em catálogo, busca, ficha ou episódios, a extensão tenta novamente com espera limitada e pode reutilizar por 15 minutos a última resposta pública em memória.
+- Quando o Tomato responde 5xx em catálogo, busca, ficha ou episódios, a extensão tenta novamente com espera limitada (até 5 tentativas, 6,5 s no total). Respostas públicas de feed, busca e ficha ficam em cache em memória (15 min) e em disco (até 24 h). Se o feed continuar indisponível, a fonte monta um catálogo alternativo com a busca (`/v2/content/search`).
+- O catálogo inicial (Popular) usa os grupos "Em alta" e "Novos episódios" (até 40 itens, normalmente ~23), evitando dezenas de fichas extras; uma ficha individual que falhe é ignorada sem derrubar a lista. "Latest" usa apenas "Novos episódios".
 - Recursos anteriores preservados: separação de áudio dublado/legendado, temporadas, arcos, partes, OVAs e filmes, identificação de títulos/edições, consulta ao AniList e ajuste visual de temporadas específico do Dantotsu.
 
 ## Compatibilidade validada (emulador Android 12, API 32)
@@ -23,9 +24,9 @@ O Tomato_V2 usa uma chave de assinatura nova (`CN=Extension Compatibility Lab`),
 - **Animiru 0.20.1.2:** feed, busca, ficha, episódios e player; a fonte aparece depois de habilitar Português (Brasil) no filtro de fontes do aplicativo.
 - **Dartotsu 1.2.2 (serviço Extensions):** busca, ficha, episódios por áudio, seleção de servidor e player; diálogo de login aberto a partir das configurações da extensão.
 - **Dantotsu 3.2.2:** ficha, episódios, servidores 1080p/720p e player; renovação automática da sessão.
-- **Testes JVM (`python test.py`):** 34 verificações de títulos, 46 de edições, 18 sem índices locais e 92 do núcleo.
+- **Testes JVM (`python test.py`):** 34 verificações de títulos, 46 de edições, 18 sem índices locais e 98 do núcleo (196 no total).
 
-O Tomato pode devolver HTTP 500 de forma intermitente. Quando a instabilidade dura mais que as tentativas automáticas, a fonte mostra `Tomato temporariamente indisponível...` e basta tocar em **Retry**; respostas de catálogo já carregadas podem ser reutilizadas por alguns minutos.
+O Tomato pode devolver HTTP 500 de forma intermitente (instabilidade do próprio serviço, observada em janelas curtas). Com retentativas, cache e catálogo alternativo a fonte costuma se recuperar sozinha; se a instabilidade persistir, aparece `Tomato temporariamente indisponível...` e basta tocar em **Retry**.
 
 O login e o hCaptcha são feitos pelo usuário no próprio aparelho. Credenciais, sessões, keystores e chaves privadas não são publicados.
 

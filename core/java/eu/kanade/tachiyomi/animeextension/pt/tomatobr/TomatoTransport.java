@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.pt.tomatobr;
 
 import android.content.SharedPreferences;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -18,13 +19,16 @@ import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.Protocol;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.json.JSONObject;
 
 public final class TomatoTransport implements Interceptor {
-    private final TomatoCache.RecentCatalog recent = new TomatoCache.RecentCatalog();
+    private static final long DISK_MAX_AGE_MS = 86400000L;
+    private static final TomatoCache.RecentCatalog RECENT = new TomatoCache.RecentCatalog();
     private final SharedPreferences prefs;
+    private final TomatoCache disk;
     private final Runnable rejected;
 
     public static final class JsonBody {
@@ -54,7 +58,12 @@ public final class TomatoTransport implements Interceptor {
     }
 
     public TomatoTransport(SharedPreferences prefs, Runnable runnable) {
+        this(prefs, null, runnable);
+    }
+
+    public TomatoTransport(SharedPreferences prefs, File cacheDir, Runnable runnable) {
         this.prefs = prefs;
+        this.disk = cacheDir == null ? null : new TomatoCache(cacheDir);
         this.rejected = runnable;
     }
 
@@ -132,15 +141,21 @@ public final class TomatoTransport implements Interceptor {
             this.rejected.run();
         }
         String path = request.url().encodedPath();
-        if ((jsonBody != null && "/v2/content/search".equals(path))
-                || (request.method().equals("GET") && (path.equals("/v2/animes/feed") || path.matches("/v2/anime/[0-9]+")))) {
+        String cacheKey = null;
+        boolean cacheable = (jsonBody != null && "/v2/content/search".equals(path))
+                || (request.method().equals("GET") && (path.equals("/v2/animes/feed") || path.matches("/v2/anime/[0-9]+")));
+        if (cacheable) {
             try {
-                String key = TomatoCache.key(path, jsonBody == null ? null : new JSONObject(jsonBody.json));
+                cacheKey = TomatoCache.key(path, jsonBody == null ? null : new JSONObject(jsonBody.json));
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (raw.code == 200) {
-                    recent.remember(key, new JSONObject(raw.bodyText()), now);
+                    JSONObject body = new JSONObject(raw.bodyText());
+                    RECENT.remember(cacheKey, body, now);
+                    if (disk != null) {
+                        disk.save(cacheKey, path, body);
+                    }
                 } else {
-                    String copy = recent.fallback(key, raw.code, now);
+                    String copy = RECENT.fallback(cacheKey, raw.code, now);
                     if (copy != null) {
                         Headers headers = new Headers.Builder().add("Content-Type", "application/json")
                                 .add("X-Tomato-Local-Cache", "1").add("Cache-Control", "no-store").build();
@@ -149,6 +164,24 @@ public final class TomatoTransport implements Interceptor {
                 }
             } catch (org.json.JSONException ignored) {
                 // Preserve the original response for the normal parser.
+            }
+        }
+        if (disk != null && cacheKey != null && TomatoFeed.temporaryFailure(raw.code)) {
+            JSONObject cached = disk.loadIfFresh(cacheKey, System.currentTimeMillis(), DISK_MAX_AGE_MS);
+            if (cached != null) {
+                Headers headers = new Headers.Builder().add("Content-Type", "application/json")
+                        .add("X-Tomato-Local-Cache", "1").add("Cache-Control", "no-store").build();
+                raw = new RawResponse(200, "Cached catalog", headers, cached.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        if (TomatoFeed.catalogRead(request.method(), path) && TomatoFeed.temporaryFailure(raw.code)) {
+            if ("GET".equals(request.method()) && "/v2/animes/feed".equals(path)) {
+                RawResponse fallback = searchFallback(request, token, chain);
+                if (fallback != null && fallback.code == 200) {
+                    Headers headers = new Headers.Builder().add("Content-Type", "application/json")
+                            .add("X-Tomato-Fallback", "search").add("Cache-Control", "no-store").build();
+                    raw = new RawResponse(200, "Fallback catalog", headers, fallback.body);
+                }
             }
         }
         if (TomatoFeed.catalogRead(request.method(), path) && TomatoFeed.temporaryFailure(raw.code)) {
@@ -167,6 +200,21 @@ public final class TomatoTransport implements Interceptor {
                 .build();
     }
 
+    /** When the home feed is unavailable, builds a public catalog from the search endpoint. */
+    private RawResponse searchFallback(Request request, String token, Interceptor.Chain chain) {
+        try {
+            String json = "{\"search\":\"a\",\"content_type\":\"anime\",\"page\":0}";
+            Request fallback = request.newBuilder()
+                    .url("https://prod-api.tomatoanimes.com/v2/content/search")
+                    .post(RequestBody.create(json, MediaType.parse("application/json; charset=utf-8")))
+                    .tag(JsonBody.class, new JsonBody(json)).build();
+            RawResponse response = send(fallback, new JsonBody(json), token, chain);
+            return TomatoFeed.temporaryFailure(response.code) ? null : response;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
     private RawResponse send(Request request, JsonBody jsonBody, String token, Interceptor.Chain chain) throws IOException {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(request.url().toString()).openConnection();
         try {
@@ -182,6 +230,8 @@ public final class TomatoTransport implements Interceptor {
                 }
             }
             String authorization = token == null ? "" : token.trim();
+            connection.setRequestProperty("Connection", "close");
+            connection.setRequestProperty("Accept-Encoding", "identity");
             if (authorization.isEmpty()) {
                 String existing = request.header("Authorization");
                 if (existing != null && !existing.isEmpty()) {

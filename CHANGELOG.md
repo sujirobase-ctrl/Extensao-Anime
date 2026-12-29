@@ -4,12 +4,15 @@
 - Migra episódios para `/v3/seasons/{id}/episodes` (paginação por `offset`/`limit`) e streams para `/v3/episodes/{id}/stream`.
 - Adiciona compatibilidade com a API nova de fontes Aniyomi usada por Anikku, Animiru e Dartotsu: `seasonListRequest`/`seasonListParse`, `episodeVideoParse` e `videoUrlParse`.
 - No Dartotsu, adiciona uma preferência de login própria e abre o diálogo do Tomato no Activity hospedeiro.
-- Em respostas 5xx de catálogo/busca/ficha/episódios, tenta novamente com espera limitada e mantém um cache público em memória por 15 minutos.
+- Em respostas 5xx de catálogo/busca/ficha/episódios, tenta novamente com espera limitada (até 5 tentativas; esperas de 500, 1000, 2000 e 3000 ms) e mantém cache público em memória (15 min) e em disco (até 24 h).
+- Usa a busca (`/v2/content/search`, consulta "a") como catálogo alternativo quando o feed continua em 5xx.
+- Popular passa a usar os grupos "Em alta" e "Novos episódios" (até 40 itens), ignorando falha individual de ficha; Latest usa "Novos episódios".
+- Envia `Connection: close` e `Accept-Encoding: identity` nas requisições para evitar reuso de conexão problemática.
 - Melhora mensagens de erro de login e da API sem expor texto bruto, token ou senha.
 - Corrige o nome de versão exigido pelos carregadores Anikku, Animiru e Dartotsu (`versionName=14.2022`, `versionCode=2022`); o build usa a versão do manifesto no nome dos APKs.
 - Publicada com nova chave de assinatura (`CN=Extension Compatibility Lab`); instalações da V1 precisam ser desinstaladas antes.
 - Assets publicados: `Tomato_V2.apk` e `Tomato_V2-source.zip` (padrão `Tomato_VX`).
-- 190 verificações JVM aprovadas (34 títulos + 46 edições + 18 sem índices + 92 núcleo). Validado em Anikku 0.2.1, Animiru 0.20.1.2, Dartotsu 1.2.2 e Dantotsu 3.2.2 em Android 12 (API 32).
+- 196 verificações JVM aprovadas (34 títulos + 46 edições + 18 sem índices + 98 núcleo). Validado em Anikku 0.2.1, Animiru 0.20.1.2, Dartotsu 1.2.2 e Dantotsu 3.2.2 em Android 12 (API 32).
 
 # Tomato_V1 (Outdated)
 
