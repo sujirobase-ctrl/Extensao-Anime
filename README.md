@@ -4,12 +4,12 @@ Extensão de anime para Aniyomi e aplicativos compatíveis, com suporte à API v
 
 ## Downloads
 
-- **[V2 (14.2022)](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/V2)** — versão atual. `versionName=14.2022`, `versionCode=2022`.
-- **[V1 (Outdated)](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/V1)** — publicação anterior (`V1` / 2021). Não carrega em Anikku, Animiru e Dartotsu por causa do nome de versão e usa a API antiga do Tomato.
+- **[Tomato_V2](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/Tomato_V2)** — versão atual. `versionName=14.2022`, `versionCode=2022`. Arquivos: `Tomato_V2.apk` e `Tomato_V2-source.zip`.
+- **[Tomato_V1 (Outdated)](https://github.com/sujirobase-ctrl/Extensao-Anime/releases/tag/V1)** — publicação anterior (`V1` / 2021). Não carrega em Anikku, Animiru e Dartotsu por causa do nome de versão e usa a API antiga do Tomato.
 
-A V2 usa uma chave de assinatura nova (`CN=Extension Compatibility Lab`), diferente da V1 (`CN=Tomato local debug`). Se você tem a V1 instalada, desinstale-a antes de instalar a V2. O pacote e o ID da fonte não mudam.
+O Tomato_V2 usa uma chave de assinatura nova (`CN=Extension Compatibility Lab`), diferente da V1 (`CN=Tomato local debug`). Se você tem a V1 instalada, desinstale-a antes de instalar a V2. O pacote e o ID da fonte não mudam.
 
-## O que a V2 adapta
+## O que o Tomato_V2 adapta
 
 - Login e renovação v3 (`POST /v3/auth/login`, `POST /v3/auth/refresh`) com `refresh_token`, `device_model` e access token JWT. A renovação não exige o `proof` nativo. A sessão fica em JSON nas preferências locais do aplicativo e é renovada automaticamente perto de expirar ou após 401/403.
 - Temporadas em `/v3/seasons/{id}/episodes` (paginação por `offset`/`limit`) e streams em `/v3/episodes/{id}/stream`.
@@ -37,7 +37,7 @@ Requer Python 3, JDK 21, Android platform 36 e Android build-tools 36 (testado c
 python build.py --build-tools "$env:ANDROID_SDK_ROOT\build-tools\36.0.0" --android-jar "$env:ANDROID_SDK_ROOT\platforms\android-36\android.jar"
 ```
 
-Sem keystore, o resultado é `Tomato-BR-Plus-14.2022-unsigned.apk`. Para assinar, acrescente `--keystore` e `--key-alias` e defina `APK_STORE_PASSWORD` no ambiente; o resultado é `Tomato-BR-Plus-14.2022.apk`. A chave privada da release não é distribuída. Outra assinatura não atualiza diretamente uma instalação assinada com a chave anterior.
+Sem keystore, o resultado é `Tomato-BR-Plus-14.2022-unsigned.apk`. Para assinar, acrescente `--keystore` e `--key-alias` e defina `APK_STORE_PASSWORD` no ambiente; o resultado é `Tomato-BR-Plus-14.2022.apk`. O APK assinado é publicado na release como `Tomato_V2.apk` (padrão `Tomato_VX`, com X = número da versão da release) e o zip do código-fonte como `Tomato_V2-source.zip`. A chave privada da release não é distribuída. Outra assinatura não atualiza diretamente uma instalação assinada com a chave anterior.
 
 ```powershell
 python test.py

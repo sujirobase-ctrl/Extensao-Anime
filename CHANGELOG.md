@@ -1,4 +1,4 @@
-# V2 (14.2022)
+# Tomato_V2 (14.2022)
 
 - Migra autenticação para a API v3 do Tomato: login/refresh com `refresh_token` e `device_model`, renovação automática sem `proof` nativo e sessão salva em JSON nas preferências locais.
 - Migra episódios para `/v3/seasons/{id}/episodes` (paginação por `offset`/`limit`) e streams para `/v3/episodes/{id}/stream`.
@@ -8,9 +8,10 @@
 - Melhora mensagens de erro de login e da API sem expor texto bruto, token ou senha.
 - Corrige o nome de versão exigido pelos carregadores Anikku, Animiru e Dartotsu (`versionName=14.2022`, `versionCode=2022`); o build usa a versão do manifesto no nome dos APKs.
 - Publicada com nova chave de assinatura (`CN=Extension Compatibility Lab`); instalações da V1 precisam ser desinstaladas antes.
+- Assets publicados: `Tomato_V2.apk` e `Tomato_V2-source.zip` (padrão `Tomato_VX`).
 - 190 verificações JVM aprovadas (34 títulos + 46 edições + 18 sem índices + 92 núcleo). Validado em Anikku 0.2.1, Animiru 0.20.1.2, Dartotsu 1.2.2 e Dantotsu 3.2.2 em Android 12 (API 32).
 
-# V1 (Outdated)
+# Tomato_V1 (Outdated)
 
 Atualização do núcleo para Java, mantendo o nome público V1 e a assinatura anterior, com versionCode 2021.
 
